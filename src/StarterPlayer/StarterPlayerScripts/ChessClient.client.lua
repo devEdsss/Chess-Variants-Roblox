@@ -20,6 +20,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
+local ContentProvider = game:GetService("ContentProvider")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -72,6 +73,7 @@ local pendingPromotion = nil -- { from, to } while the picker is open
 
 -- Forward declarations (these reference each other)
 local createPieceLabel
+local createPieceLabel_glyph
 local onPointerDown
 
 local function boardIndex(file, rank)
@@ -946,9 +948,36 @@ createPieceLabel = function(color, ptype)
 			table.insert(animatedPieces, { label = label, phase = phase })
 		end
 		label.InputBegan:Connect(onPointerDown)
+		-- If the image can't load (wrong id, still moderating, no permission),
+		-- say so in the Output and show the text glyph instead of nothing.
+		task.spawn(function()
+			local lastStatus = "unknown"
+			pcall(function()
+				ContentProvider:PreloadAsync({ label }, function(_, status)
+					lastStatus = tostring(status)
+				end)
+			end)
+			-- Give the image a moment to finish loading before giving up
+			local t0 = os.clock()
+			while label.Parent and not label.IsLoaded and os.clock() - t0 < 4 do
+				task.wait(0.1)
+			end
+			if label.Parent and not label.IsLoaded then
+				warn(("[Skin] Piece image not loaded: %s (%s) status=%s"):format(
+					color .. ptype, image, lastStatus))
+				label.Image = ""
+				local glyph = createPieceLabel_glyph(color, ptype)
+				glyph.Size = UDim2.fromScale(1, 1)
+				glyph.Parent = label
+			end
+		end)
 		return label
 	end
-	-- Glyph fallback for unconfigured pieces
+	return createPieceLabel_glyph(color, ptype)
+end
+
+-- Text-glyph piece (used when a piece has no image, or its image fails to load)
+createPieceLabel_glyph = function(color, ptype)
 	local label = Instance.new("TextLabel")
 	label.Name = "Piece_" .. color .. ptype
 	label.BackgroundTransparency = 1

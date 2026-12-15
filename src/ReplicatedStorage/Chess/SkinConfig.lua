@@ -41,17 +41,34 @@ SkinConfig.Fallback = {
 	BlackPieceStroke = Color3.fromRGB(255, 255, 255),
 }
 
-SkinConfig.ActiveSkin = "Default"
+
 
 SkinConfig.Skins = {
 	Default = {
 		SpriteSheet = nil, -- set this only for animated sprite-sheet pieces
 		Pieces = {
 			-- Put "rbxassetid://..." image ids here; "" shows a text glyph instead
-			White = { K = "", Q = "", R = "", B = "", N = "", P = "" },
-			Black = { K = "", Q = "", R = "", B = "", N = "", P = "" },
+			White = { 
+				K = "rbxassetid://94070102533580",
+				Q = "rbxassetid://113725733326650",
+				R = "rbxassetid://71208714341482",
+				B = "rbxassetid://112684664338208",
+				N = "rbxassetid://131805265147079",
+				P = "rbxassetid://85327445530291", 
+			},
+			Black = { 
+				K = "rbxassetid://71841309708611",
+				Q = "rbxassetid://102383511150107", 
+				R = "rbxassetid://98268339927034",
+				B = "rbxassetid://88719332009227",
+				N = "rbxassetid://116556341861396",
+				P = "rbxassetid://116042240476797", 
+			},
 		},
 	},
 }
+
+
+SkinConfig.ActiveSkin = "Default"
 
 return SkinConfig

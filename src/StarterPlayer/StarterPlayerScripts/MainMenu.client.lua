@@ -767,9 +767,70 @@ grid.FillDirection = Enum.FillDirection.Horizontal
 grid.Parent = boardInner
 
 local BACK_RANK = { "\u{265C}", "\u{265E}", "\u{265D}", "\u{265B}", "\u{265A}", "\u{265D}", "\u{265E}", "\u{265C}" }
+local BACK_TYPES = { "R", "N", "B", "Q", "K", "B", "N", "R" } -- a..h
 local PAWN = "\u{265F}"
 local WHITE_PIECE = Color3.fromRGB(250, 250, 250)
 local BLACK_PIECE = Color3.fromRGB(28, 28, 32)
+
+-- Same skin the match board uses (SkinConfig.ActiveSkin), so the preview matches
+local activeSkin = SkinConfig.Skins[SkinConfig.ActiveSkin]
+if not activeSkin then
+	_, activeSkin = next(SkinConfig.Skins)
+end
+local skinSheet = activeSkin and activeSkin.SpriteSheet
+
+local function skinImage(color: string, ptype: string): string?
+	local set = activeSkin and activeSkin.Pieces and activeSkin.Pieces[if color == "w" then "White" else "Black"]
+	local id = set and set[ptype]
+	if id and id ~= "" then
+		return id
+	end
+	return nil
+end
+
+local function addGlyphPiece(sq: Frame, glyph: string, color: Color3)
+	local piece = Instance.new("TextLabel")
+	piece.Name = "Glyph"
+	piece.BackgroundTransparency = 1
+	piece.Size = UDim2.fromScale(1, 1)
+	piece.Font = Enum.Font.GothamBold
+	piece.TextScaled = true
+	piece.TextColor3 = color
+	piece.TextStrokeColor3 = if color == WHITE_PIECE then Color3.new(0, 0, 0) else Color3.new(1, 1, 1)
+	piece.TextStrokeTransparency = if color == WHITE_PIECE then 0.5 else 0.85
+	piece.Text = glyph
+	piece.Parent = sq
+	local pp = Instance.new("UIPadding")
+	pp.PaddingTop = UDim.new(0.08, 0)
+	pp.PaddingBottom = UDim.new(0.08, 0)
+	pp.Parent = piece
+end
+
+local function addImagePiece(sq: Frame, image: string, fallbackGlyph: string, fallbackColor: Color3, name: string)
+	local piece = Instance.new("ImageLabel")
+	piece.Name = "Piece_" .. name
+	piece.BackgroundTransparency = 1
+	piece.Size = UDim2.fromScale(1, 1)
+	piece.ScaleType = Enum.ScaleType.Fit
+	piece.Image = image
+	if skinSheet and skinSheet.FrameCount > 1 then
+		-- Preview shows the first frame of an animated sheet
+		piece.ImageRectSize = Vector2.new(skinSheet.SheetSize.X / skinSheet.Columns, skinSheet.SheetSize.Y / skinSheet.Rows)
+	end
+	piece.Parent = sq
+	-- If the image never loads, swap in the text glyph so the square isn't empty
+	task.spawn(function()
+		local t0 = os.clock()
+		while piece.Parent and not piece.IsLoaded and os.clock() - t0 < 6 do
+			task.wait(0.1)
+		end
+		if piece.Parent and not piece.IsLoaded then
+			warn(("[Skin] Menu preview image not loaded: %s (%s)"):format(name, image))
+			piece:Destroy()
+			addGlyphPiece(sq, fallbackGlyph, fallbackColor)
+		end
+	end)
+end
 
 for row = 1, 8 do
 	for col = 1, 8 do
@@ -780,32 +841,24 @@ for row = 1, 8 do
 		sq.BackgroundColor3 = if (row + col) % 2 == 0 then LIGHT_SQUARE else DARK_SQUARE
 		sq.Parent = boardInner
 
-		local glyph, color
+		local glyph, tint, pieceColor, pieceType
 		if row == 1 then
-			glyph, color = BACK_RANK[col], BLACK_PIECE
+			glyph, tint, pieceColor, pieceType = BACK_RANK[col], BLACK_PIECE, "b", BACK_TYPES[col]
 		elseif row == 2 then
-			glyph, color = PAWN, BLACK_PIECE
+			glyph, tint, pieceColor, pieceType = PAWN, BLACK_PIECE, "b", "P"
 		elseif row == 7 then
-			glyph, color = PAWN, WHITE_PIECE
+			glyph, tint, pieceColor, pieceType = PAWN, WHITE_PIECE, "w", "P"
 		elseif row == 8 then
-			glyph, color = BACK_RANK[col], WHITE_PIECE
+			glyph, tint, pieceColor, pieceType = BACK_RANK[col], WHITE_PIECE, "w", BACK_TYPES[col]
 		end
 
 		if glyph then
-			local piece = Instance.new("TextLabel")
-			piece.BackgroundTransparency = 1
-			piece.Size = UDim2.fromScale(1, 1)
-			piece.Font = Enum.Font.GothamBold
-			piece.TextScaled = true
-			piece.TextColor3 = color
-			piece.TextStrokeColor3 = if color == WHITE_PIECE then Color3.new(0, 0, 0) else Color3.new(1, 1, 1)
-			piece.TextStrokeTransparency = if color == WHITE_PIECE then 0.5 else 0.85
-			piece.Text = glyph
-			piece.Parent = sq
-			local pp = Instance.new("UIPadding")
-			pp.PaddingTop = UDim.new(0.08, 0)
-			pp.PaddingBottom = UDim.new(0.08, 0)
-			pp.Parent = piece
+			local image = skinImage(pieceColor, pieceType)
+			if image then
+				addImagePiece(sq, image, glyph, tint, pieceColor .. pieceType)
+			else
+				addGlyphPiece(sq, glyph, tint)
+			end
 		end
 	end
 end
