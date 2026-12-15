@@ -1,0 +1,292 @@
+-- ChessRulesTest: prints PASS/FAIL for each rule to the Output window.
+-- Location: ServerScriptService.Chess.ChessRulesTest (Script)
+-- How to run: press Play (server test) and read the Output window.
+
+local ChessRules = require(script.Parent.ChessRules)
+
+local passed, failed = 0, 0
+local function check(name, condition)
+	if condition then
+		passed += 1
+		print("PASS: " .. name)
+	else
+		failed += 1
+		warn("FAIL: " .. name)
+	end
+end
+
+local function hasMove(moves, ff, fr, tf, tr, promo)
+	for _, m in moves do
+		if m.from.file == ff and m.from.rank == fr
+			and m.to.file == tf and m.to.rank == tr
+			and (m.promotion or "Q") == (promo or "Q") then
+			return true
+		end
+	end
+	return false
+end
+
+local function movesFrom(moves, ff, fr)
+	local count = 0
+	for _, m in moves do
+		if m.from.file == ff and m.from.rank == fr then
+			count += 1
+		end
+	end
+	return count
+end
+
+-- 1. Initial position
+local g = ChessRules.new()
+local wMoves = g:getLegalMoves("w")
+check("initial position has exactly 20 legal moves", #wMoves == 20)
+
+-- 2. Pawn single and double pushes
+check("pawn can push one square (e2-e3)", hasMove(wMoves, 5, 2, 5, 3))
+check("pawn can push two squares from start (e2-e4)", hasMove(wMoves, 5, 2, 5, 4))
+check("pawn cannot push three squares (e2-e5)", not hasMove(wMoves, 5, 2, 5, 5))
+
+-- 3. Knight and bishop movement from the start
+check("knight can reach f3 and h3 from g1", hasMove(wMoves, 7, 1, 6, 3) and hasMove(wMoves, 7, 1, 8, 3))
+check("bishop is blocked by its own pawns at start", not hasMove(wMoves, 3, 1, 5, 3))
+
+-- 4. makeMove applies legal moves, rejects illegal ones, toggles turn
+check("makeMove accepts e2-e4", (g:makeMove({ from = { file = 5, rank = 2 }, to = { file = 5, rank = 4 } })))
+check("turn toggles to black after white moves", g.turn == "b")
+check("makeMove rejects a three-square pawn leap", not (g:makeMove({ from = { file = 4, rank = 7 }, to = { file = 4, rank = 4 } })))
+check("turn is unchanged after a rejected move", g.turn == "b")
+
+-- 5. Captures
+check("black plays d7-d5", (g:makeMove({ from = { file = 4, rank = 7 }, to = { file = 4, rank = 5 } })))
+check("white captures e4xd5", (g:makeMove({ from = { file = 5, rank = 4 }, to = { file = 4, rank = 5 } })))
+local cap = g:getPiece(4, 5)
+check("captured square now holds the capturing pawn", cap ~= nil and cap.color == "w" and cap.type == "P")
+
+-- 6. Pinned piece cannot move (leaves own king in check)
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "R", file = 5, rank = 2 },
+	{ color = "b", type = "R", file = 5, rank = 8 },
+	{ color = "b", type = "K", file = 8, rank = 8 },
+})
+local pinMoves = g:getLegalMoves("w")
+check("pinned rook can still move along the pin line (e2-e4)", hasMove(pinMoves, 5, 2, 5, 4))
+check("pinned rook cannot leave the pin line (e2-a2)", not hasMove(pinMoves, 5, 2, 1, 2))
+check("pinned rook has exactly 6 legal moves on the e-file", movesFrom(pinMoves, 5, 2) == 6)
+
+-- 7. King cannot step into an attacked square
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 4, rank = 4 },
+	{ color = "b", type = "Q", file = 5, rank = 8 },
+	{ color = "b", type = "K", file = 8, rank = 1 },
+})
+local kingMoves = g:getLegalMoves("w")
+check("king cannot move onto the attacked e-file (d4-e5)", not hasMove(kingMoves, 4, 4, 5, 5))
+check("king can move to a safe square (d4-d5)", hasMove(kingMoves, 4, 4, 4, 5))
+
+-- 8. Must answer check: irrelevant move is rejected
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "N", file = 7, rank = 1 },
+	{ color = "b", type = "R", file = 5, rank = 8 },
+	{ color = "b", type = "K", file = 8, rank = 6 },
+})
+local status = g:getGameStatus()
+check("side to move in check reports status 'check'", status == "check")
+check("move that ignores check is rejected", not (g:makeMove({ from = { file = 7, rank = 1 }, to = { file = 6, rank = 3 } })))
+check("king can escape check (e1-d2)", (g:makeMove({ from = { file = 5, rank = 1 }, to = { file = 4, rank = 2 } })))
+
+-- 9. Kingside castling
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "R", file = 8, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+}, "w", { wK = true, wQ = true, bK = true, bQ = true })
+check("kingside castle (e1-g1) is offered", hasMove(g:getLegalMoves("w"), 5, 1, 7, 1))
+check("kingside castle is legal", (g:makeMove({ from = { file = 5, rank = 1 }, to = { file = 7, rank = 1 } })))
+local kingAfterCastle = g:getPiece(7, 1)
+local rookAfterCastle = g:getPiece(6, 1)
+check("after kingside castle: king on g1, rook on f1",
+	kingAfterCastle ~= nil and kingAfterCastle.type == "K" and rookAfterCastle ~= nil and rookAfterCastle.type == "R")
+
+-- 10. Queenside castling
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "R", file = 1, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+}, "w", { wK = true, wQ = true, bK = true, bQ = true })
+check("queenside castle (e1-c1) is legal", (g:makeMove({ from = { file = 5, rank = 1 }, to = { file = 3, rank = 1 } })))
+local kingQ = g:getPiece(3, 1)
+local rookQ = g:getPiece(4, 1)
+check("after queenside castle: king on c1, rook on d1",
+	kingQ ~= nil and kingQ.type == "K" and rookQ ~= nil and rookQ.type == "R")
+
+-- 11. Cannot castle through an attacked square
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "R", file = 8, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+	{ color = "b", type = "R", file = 6, rank = 8 },
+}, "w", { wK = true, wQ = true, bK = true, bQ = true })
+check("cannot castle through an attacked square (f1 hit by Rf8)", not hasMove(g:getLegalMoves("w"), 5, 1, 7, 1))
+
+-- 12. Cannot castle while in check
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "R", file = 8, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+	{ color = "b", type = "Q", file = 8, rank = 4 },
+}, "w", { wK = true, wQ = true, bK = true, bQ = true })
+check("cannot castle while in check (Qh4+ on the e1-h4 diagonal)", not hasMove(g:getLegalMoves("w"), 5, 1, 7, 1))
+
+-- 13. En passant
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 5, rank = 5 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+	{ color = "b", type = "P", file = 4, rank = 7 },
+}, "b")
+check("black plays d7-d5", (g:makeMove({ from = { file = 4, rank = 7 }, to = { file = 4, rank = 5 } })))
+check("en passant capture e5xd6 is offered", hasMove(g:getLegalMoves("w"), 5, 5, 4, 6))
+check("en passant capture is legal", (g:makeMove({ from = { file = 5, rank = 5 }, to = { file = 4, rank = 6 } })))
+check("en passant removes the pawn from d5", g:getPiece(4, 5) == nil)
+local epPawn = g:getPiece(4, 6)
+check("capturing pawn lands on d6", epPawn ~= nil and epPawn.color == "w" and epPawn.type == "P")
+
+-- 14. En passant expires after one turn
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 5, rank = 5 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+	{ color = "b", type = "P", file = 4, rank = 7 },
+}, "b")
+g:makeMove({ from = { file = 4, rank = 7 }, to = { file = 4, rank = 5 } })
+g:makeMove({ from = { file = 5, rank = 1 }, to = { file = 4, rank = 1 } }) -- king waits
+g:makeMove({ from = { file = 5, rank = 8 }, to = { file = 6, rank = 8 } }) -- black king waits
+check("en passant is gone after one turn", not hasMove(g:getLegalMoves("w"), 5, 5, 4, 6))
+
+-- 15. Promotion with choice
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 1, rank = 7 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+local promoMoves = g:getLegalMoves("w")
+check("promotion offers Queen", hasMove(promoMoves, 1, 7, 1, 8, "Q"))
+check("promotion offers Rook", hasMove(promoMoves, 1, 7, 1, 8, "R"))
+check("promotion offers Bishop", hasMove(promoMoves, 1, 7, 1, 8, "B"))
+check("promotion offers Knight", hasMove(promoMoves, 1, 7, 1, 8, "N"))
+check("promote to Knight works", (g:makeMove({ from = { file = 1, rank = 7 }, to = { file = 1, rank = 8 }, promotion = "N" })))
+local promoted = g:getPiece(1, 8)
+check("promoted piece on a8 is a Knight", promoted ~= nil and promoted.type == "N" and promoted.color == "w")
+
+-- 16. Checkmate (fool's mate played from the initial position)
+g = ChessRules.new()
+g:makeMove({ from = { file = 6, rank = 2 }, to = { file = 6, rank = 3 } }) -- 1. f3
+g:makeMove({ from = { file = 5, rank = 7 }, to = { file = 5, rank = 5 } }) -- 1... e5
+g:makeMove({ from = { file = 7, rank = 2 }, to = { file = 7, rank = 4 } }) -- 2. g4
+g:makeMove({ from = { file = 4, rank = 8 }, to = { file = 8, rank = 4 } }) -- 2... Qh4#
+local mateStatus = g:getGameStatus()
+check("fool's mate is detected as checkmate", mateStatus == "checkmate")
+check("checkmated side has no legal moves", #g:getLegalMoves("w") == 0)
+check("checkmated side is in check", g:isInCheck("w"))
+
+-- 17. Stalemate
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 2, rank = 6 },
+	{ color = "w", type = "Q", file = 3, rank = 7 },
+	{ color = "b", type = "K", file = 1, rank = 8 },
+}, "b")
+local staleStatus = g:getGameStatus()
+check("stalemate is detected (black king a8, Qc7/Kb6)", staleStatus == "stalemate")
+check("stalemated side is not in check", not g:isInCheck("b"))
+check("stalemated side has no legal moves", #g:getLegalMoves("b") == 0)
+
+-- 18. Threefold repetition (knight shuffle back to the start position)
+g = ChessRules.new()
+for _ = 1, 2 do
+	g:makeMove({ from = { file = 7, rank = 1 }, to = { file = 6, rank = 3 } }) -- Nf3
+	g:makeMove({ from = { file = 7, rank = 8 }, to = { file = 6, rank = 6 } }) -- Nf6
+	g:makeMove({ from = { file = 6, rank = 3 }, to = { file = 7, rank = 1 } }) -- Ng1
+	g:makeMove({ from = { file = 6, rank = 6 }, to = { file = 7, rank = 8 } }) -- Ng8
+end
+check("threefold repetition is detected", g:isThreefoldRepetition())
+
+-- 19. 50-move rule (100 halfmoves with no pawn move or capture)
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 1, rank = 1 },
+	{ color = "w", type = "N", file = 2, rank = 1 },
+	{ color = "b", type = "K", file = 8, rank = 8 },
+})
+for _ = 1, 50 do
+	g:makeMove({ from = { file = 2, rank = 1 }, to = { file = 3, rank = 3 } }) -- Nb1-c3
+	g:makeMove({ from = { file = 8, rank = 8 }, to = { file = 7, rank = 8 } }) -- Kh8-g8
+	g:makeMove({ from = { file = 3, rank = 3 }, to = { file = 2, rank = 1 } }) -- Nc3-b1
+	g:makeMove({ from = { file = 7, rank = 8 }, to = { file = 8, rank = 8 } }) -- Kg8-h8
+end
+check("halfmove clock reaches 100", g.halfmoveClock >= 100)
+check("50-move rule draw is detected", g:isFiftyMoveDraw())
+
+-- 20. Insufficient material
+g = ChessRules.new()
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("K vs K is insufficient material", g:isInsufficientMaterial())
+
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "B", file = 3, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("K+B vs K is insufficient material", g:isInsufficientMaterial())
+
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "N", file = 2, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("K+N vs K is insufficient material", g:isInsufficientMaterial())
+
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "B", file = 3, rank = 1 },
+	{ color = "b", type = "B", file = 6, rank = 8 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("K+B vs K+B same-color bishops is insufficient material", g:isInsufficientMaterial())
+
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "B", file = 3, rank = 1 },
+	{ color = "b", type = "B", file = 3, rank = 8 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("bishops on opposite colors is NOT insufficient material", not g:isInsufficientMaterial())
+
+g:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 5, rank = 2 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("K+P vs K is NOT insufficient material", not g:isInsufficientMaterial())
+
+print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
+if failed > 0 then
+	warn("CHESS RULES TESTS FAILED")
+else
+	print("ALL CHESS RULES TESTS PASSED")
+end
