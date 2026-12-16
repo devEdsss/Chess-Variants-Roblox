@@ -458,6 +458,46 @@ f:makeMove(mv(5, 2, 5, 8))
 local fogStatus, fogDetail = f:getGameStatus()
 check("fog: capturing the king wins", fogStatus == "king captured" and fogDetail == "white wins")
 
+-- Secret Queen
+local s = ChessRules.new("SecretQueen")
+check("sq: no moves before picking", #s:getLegalMoves() == 0)
+check("sq: cannot pick an enemy pawn", not s:pickSecret("w", 4, 7))
+check("sq: both players pick once", s:pickSecret("w", 4, 2) and s:pickSecret("b", 5, 7) and not s:pickSecret("w", 1, 2))
+s:makeMove(mv(4, 2, 4, 4))
+check("sq: a pawn-like move stays hidden", s:getPiece(4, 4).secret == true and s:getPiece(4, 4).type == "P")
+s:makeMove(mv(1, 7, 1, 6))
+s:makeMove(mv(4, 4, 8, 4))
+check("sq: a queen move reveals it", s:getPiece(8, 4).type == "Q" and #s:getSecretSquares("w") == 0)
+
+local function hidden(extra)
+	local pieces = {
+		{ color = "w", type = "K", file = 1, rank = 1 },
+		{ color = "w", type = "P", file = 5, rank = 4, secret = true },
+		{ color = "b", type = "K", file = 5, rank = 8 },
+	}
+	for _, p in extra or {} do
+		table.insert(pieces, p)
+	end
+	s:setPosition(pieces)
+end
+hidden()
+check("sq: a hidden queen line is not check", not s:isInCheck("b"))
+check("sq: the hidden queen can take the king", hasMove(s:getLegalMoves(), 5, 4, 5, 8))
+s:makeMove(mv(5, 4, 5, 8))
+local sqStatus, sqDetail = s:getGameStatus()
+check("sq: capturing the king wins", sqStatus == "king captured" and sqDetail == "white wins")
+hidden()
+s:makeMove(mv(5, 4, 5, 5))
+check("sq: a single push does not reveal or give check", s:getPiece(5, 5).secret == true and not s:isInCheck("b"))
+
+s:setPosition({
+	{ color = "w", type = "K", file = 1, rank = 1 },
+	{ color = "w", type = "P", file = 3, rank = 7, secret = true },
+	{ color = "b", type = "K", file = 8, rank = 6 },
+})
+s:makeMove(mv(3, 7, 3, 8))
+check("sq: reaching the last rank makes a queen", s:getPiece(3, 8).type == "Q" and not s:getPiece(3, 8).secret)
+
 print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	warn("CHESS RULES TESTS FAILED")

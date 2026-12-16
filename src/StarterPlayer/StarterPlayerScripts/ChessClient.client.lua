@@ -1336,6 +1336,12 @@ local function notate(prevBoard, move, prevLegal, newState)
 	end
 	local ptype = string.sub(fromCode, 2, 2)
 	local toCode = prevBoard[boardIndex(move.to.file, move.to.rank)]
+	-- A pawn that just showed itself to be the secret queen
+	if ptype == "P" and not move.promotion
+		and string.sub(newState.board[boardIndex(move.to.file, move.to.rank)], 2, 2) == "Q" then
+		local mark = if newState.status == "checkmate" then "#" elseif newState.status == "check" then "+" else ""
+		return "Q" .. squareName(move.from) .. (if toCode ~= "" then "x" else "") .. squareName(move.to) .. mark
+	end
 	local text
 	if ptype == "K" and math.abs(move.to.file - move.from.file) == 2 then
 		text = if move.to.file > move.from.file then "O-O" else "O-O-O"
@@ -1388,7 +1394,7 @@ end
 -- Returns true when the list of moves changed (new move or new game)
 local function updateHistory(prev, new, newMatch)
 	if newMatch or #history == 0 then
-		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck, pockets = new.pockets, visible = new.visible, ply = new.ply } }
+		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck, pockets = new.pockets, visible = new.visible, ply = new.ply, secrets = new.secretSquares } }
 		viewIndex = nil
 		return true
 	end
@@ -1397,6 +1403,7 @@ local function updateHistory(prev, new, newMatch)
 		-- Same move: duck placement, draw offer, or the fog lifting at the end
 		top.board = new.board
 		top.visible = new.visible
+		top.secrets = new.secretSquares
 		top.status = new.status
 		top.turn = new.turn
 		-- A duck placement completes the last ply: append it to the notation
@@ -1419,6 +1426,7 @@ local function updateHistory(prev, new, newMatch)
 		pockets = new.pockets,
 		visible = new.visible,
 		ply = new.ply,
+		secrets = new.secretSquares,
 	}
 	return true
 end
@@ -1645,6 +1653,35 @@ renderPieces = function(animate)
 		pieceLabels.duck = label -- cleared with the pieces on the next render
 	end
 	pocketUI.render()
+	-- Crown badge on a secret queen (yours; both once the game is over)
+	local shown = viewEntry()
+	local secrets = if shown then shown.secrets elseif state then state.secretSquares else nil
+	for _, i in secrets or {} do
+		local x, y = pieceLabelPos(((i - 1) % 8) + 1, math.floor((i - 1) / 8) + 1)
+		local piece = displayBoard()[i]
+		local icons = SkinConfig.SecretQueenIcon
+		local image = icons and icons[if string.sub(piece, 1, 1) == "w" then "White" else "Black"] or ""
+		local crown
+		if image ~= "" then
+			crown = make("ImageLabel", {
+				Name = "Secret",
+				BackgroundTransparency = 1,
+				Image = image,
+				ScaleType = Enum.ScaleType.Fit,
+			}, board)
+		else
+			crown = textLabel(board, "Secret", "Q", 14, Enum.Font.GothamBlack,
+				Color3.fromRGB(40, 30, 0), Enum.TextXAlignment.Center)
+			crown.BackgroundTransparency = 0
+			crown.BackgroundColor3 = Color3.fromRGB(255, 200, 40)
+			crown.TextScaled = true
+			round(crown, 100)
+		end
+		crown.Size = UDim2.fromOffset(squareSize * 0.36, squareSize * 0.36)
+		crown.Position = UDim2.fromOffset(x + squareSize * 0.62, y + squareSize * 0.02)
+		crown.ZIndex = 4
+		pieceLabels["secret" .. i] = crown
+	end
 end
 
 renderHighlights = function()
@@ -1697,6 +1734,14 @@ renderHighlights = function()
 			squareByIndex[boardIndex(s.file, s.rank)].moveDot.Visible = true
 		end
 	end
+	if state.needsPick and not viewIndex then
+		-- Ring the pawns that can be chosen
+		for i, sq in squareByIndex do
+			if state.board[i] == state.yourColor .. "P" then
+				sq.captureRing.Visible = true
+			end
+		end
+	end
 	if selectedDrop and not viewIndex then
 		for _, d in state.legalDrops do
 			if d.drop == selectedDrop then
@@ -1732,7 +1777,9 @@ local function updateStatus()
 	end
 	local turnName = if state.turn == "w" then "White" else "Black"
 	local text
-	if state.awaitingDuck then
+	if state.picking and state.phase == "playing" then
+		text = if state.needsPick then "Pick your secret queen pawn" else "Waiting for opponent\u{2019}s pick"
+	elseif state.awaitingDuck then
 		text = turnName .. ": place the duck"
 	elseif state.status == "ongoing" then
 		text = turnName .. " to move"
@@ -1864,6 +1911,12 @@ local function sendDuck(file, rank)
 	end
 end
 
+local function sendPick(file, rank)
+	if state.board[boardIndex(file, rank)] == state.yourColor .. "P" and requestMoveEvent then
+		requestMoveEvent:FireServer({ pick = { file = file, rank = rank } })
+	end
+end
+
 local function sendMove(move)
 	selected = nil
 	if requestMoveEvent then
@@ -1948,6 +2001,10 @@ end
 
 local function handleSquareActivated(file, rank)
 	if not state or pendingPromotion or viewIndex then
+		return
+	end
+	if state.needsPick then
+		sendPick(file, rank)
 		return
 	end
 	local canMove = state.practice or state.yourColor == state.turn

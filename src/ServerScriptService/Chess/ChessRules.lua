@@ -36,16 +36,41 @@ local function enemyOf(color)
 	return color == "w" and "b" or "w"
 end
 
+-- Would an ordinary pawn be able to make this move? (Path is already known
+-- to be clear, because the move was generated.)
+local function isPawnMove(self, piece, from, to)
+	local dir = piece.color == "w" and 1 or -1
+	local df, dr = to.file - from.file, to.rank - from.rank
+	local target = self.board[idx(to.file, to.rank)]
+	if df == 0 then
+		if target then
+			return false
+		end
+		if dr == dir then
+			return true
+		end
+		local startRank = piece.color == "w" and 2 or 7
+		return dr == 2 * dir and from.rank == startRank and not self.board[idx(from.file, from.rank + dir)]
+	end
+	local ep = self.enPassant
+	return math.abs(df) == 1 and dr == dir and (target ~= nil or (ep ~= nil and sameSquare(to, ep)))
+end
+
 -- Applies a move with NO legality checks. Used by makeMove (after validation)
 -- and by legality simulation on a cloned state. Returns the captured piece (if any).
 local function applyMoveRaw(self, move)
 	local from, to = move.from, move.to
 	local piece = self.board[idx(from.file, from.rank)]
 	local captured = self.board[idx(to.file, to.rank)]
+	-- Secret Queen: decide whether this move gives the disguise away
+	-- (checked before the board changes)
+	local reveals = piece.secret
+		and (to.rank == 1 or to.rank == 8 or not isPawnMove(self, piece, from, to))
 	self.board[idx(from.file, from.rank)] = nil
 
 	-- En passant capture: pawn moves diagonally onto the en passant target square (which is empty)
-	if piece.type == "P" and self.enPassant and sameSquare(to, self.enPassant) and not captured then
+	if (piece.type == "P" or piece.exPawn) and self.enPassant and sameSquare(to, self.enPassant) and not captured
+		and math.abs(to.file - from.file) == 1 and to.rank - from.rank == (piece.color == "w" and 1 or -1) then
 		local capRank = to.rank + (piece.color == "w" and -1 or 1)
 		captured = self.board[idx(to.file, capRank)]
 		self.board[idx(to.file, capRank)] = nil
@@ -60,8 +85,13 @@ local function applyMoveRaw(self, move)
 		end
 	end
 
+	-- A revealed secret queen is an ordinary-looking queen from now on
+	if reveals then
+		piece = { color = piece.color, type = "Q", exPawn = true }
+	end
+
 	-- Promotion (defaults to Queen if no choice supplied)
-	if piece.type == "P" and (to.rank == 8 or to.rank == 1) then
+	if piece.type == "P" and not piece.secret and (to.rank == 8 or to.rank == 1) then
 		piece = { color = piece.color, type = move.promotion or "Q", promoted = true }
 	end
 	self.board[idx(to.file, to.rank)] = piece
@@ -187,6 +217,8 @@ function ChessRules.new(variant)
 	self.awaitingDuck = false
 	-- Crazyhouse reserves
 	self.pockets = emptyPockets()
+	-- Secret Queen: who has chosen their pawn
+	self.secretPicked = { w = false, b = false }
 	self:recordPosition()
 	return self
 end
@@ -198,7 +230,7 @@ end
 function ChessRules:setPosition(pieces, turn, castling, enPassant, halfmoveClock)
 	self.board = {}
 	for _, spec in pieces do
-		self.board[idx(spec.file, spec.rank)] = { color = spec.color, type = spec.type }
+		self.board[idx(spec.file, spec.rank)] = { color = spec.color, type = spec.type, secret = spec.secret }
 	end
 	self.turn = turn or "w"
 	self.castling = castling or { wK = false, wQ = false, bK = false, bQ = false }
@@ -210,6 +242,7 @@ function ChessRules:setPosition(pieces, turn, castling, enPassant, halfmoveClock
 	self.duck = nil
 	self.awaitingDuck = false
 	self.pockets = emptyPockets()
+	self.secretPicked = { w = true, b = true }
 	self:recordPosition()
 end
 
@@ -346,6 +379,7 @@ function ChessRules:clone()
 	copy.moveHistory = self.moveHistory
 	copy.duck = self.duck
 	copy.awaitingDuck = self.awaitingDuck
+	copy.secretPicked = self.secretPicked
 	copy.pockets = { w = table.clone(self.pockets.w), b = table.clone(self.pockets.b) }
 	return copy
 end
@@ -386,7 +420,21 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 		moves[#moves + 1] = { from = { file = file, rank = rank }, to = { file = tf, rank = tr }, promotion = promo }
 	end
 
-	if piece.type == "P" then
+	if piece.secret then
+		local seen = {}
+		for _, kind in { "P", "Q" } do
+			local found = {}
+			self:generatePieceMoves(file, rank, { color = color, type = kind }, found)
+			for _, m in found do
+				local key = idx(m.to.file, m.to.rank)
+				if not seen[key] then
+					seen[key] = true
+					m.promotion = nil -- always becomes a queen
+					moves[#moves + 1] = m
+				end
+			end
+		end
+	elseif piece.type == "P" then
 		local dir = color == "w" and 1 or -1
 		local startRank = color == "w" and 2 or 7
 		local promoRank = color == "w" and 8 or 1
@@ -509,6 +557,10 @@ function ChessRules:getLegalMoves(color)
 		end
 		return self:generatePseudoMoves(color)
 	end
+	local secretQueen = self.variant == "SecretQueen"
+	if secretQueen and not (self:isReady() and self:findKing("w") and self:findKing("b")) then
+		return {}
+	end
 	local pseudo = self:generatePseudoMoves(color)
 	local legal = {}
 	if self.variant == "Atomic" then
@@ -530,7 +582,8 @@ function ChessRules:getLegalMoves(color)
 	for _, move in pseudo do
 		local sim = self:clone()
 		applyMoveRaw(sim, move)
-		if not sim:isInCheck(color) then
+		-- Capturing the king (possible only for a hidden queen) wins at once
+		if (secretQueen and not sim:findKing(enemyOf(color))) or not sim:isInCheck(color) then
 			legal[#legal + 1] = move
 		end
 	end
@@ -668,12 +721,45 @@ function ChessRules:getVisibleSquares(color)
 	return visible
 end
 
+-- Secret Queen setup -------------------------------------------------
+
+function ChessRules:isReady()
+	return self.variant ~= "SecretQueen" or (self.secretPicked.w and self.secretPicked.b)
+end
+
+function ChessRules:pickSecret(color, file, rank)
+	local p = self:getPiece(file, rank)
+	if self.variant ~= "SecretQueen" or self.secretPicked[color]
+		or not p or p.color ~= color or p.type ~= "P" or rank ~= (color == "w" and 2 or 7) then
+		return false
+	end
+	self.board[idx(file, rank)] = { color = color, type = "P", secret = true }
+	self.secretPicked[color] = true
+	if self:isReady() then
+		self.positionCounts = {}
+		self:recordPosition()
+	end
+	return true
+end
+
+-- Board indices of still-hidden queens, for one color or (nil) both
+function ChessRules:getSecretSquares(color)
+	local out = {}
+	for i = 1, 64 do
+		local p = self.board[i]
+		if p and p.secret and (color == nil or p.color == color) then
+			out[#out + 1] = i
+		end
+	end
+	return out
+end
+
 function ChessRules:positionKey()
 	local parts = {}
 	for rank = 1, 8 do
 		for file = 1, 8 do
 			local p = self.board[idx(file, rank)]
-			parts[#parts + 1] = p and (p.color .. p.type .. (p.promoted and "~" or "")) or "-"
+			parts[#parts + 1] = p and (p.color .. p.type .. (p.promoted and "~" or "") .. (p.secret and "*" or "") .. (p.exPawn and "^" or "")) or "-"
 		end
 	end
 	parts[#parts + 1] = self.turn
@@ -755,6 +841,17 @@ end
 -- "checkmate" | "stalemate" | "insufficient material" | "threefold repetition"
 -- | "50-move rule" | "check" | "ongoing"
 function ChessRules:getGameStatus()
+	if self.variant == "SecretQueen" then
+		if not self:findKing("b") then
+			return "king captured", "white wins"
+		end
+		if not self:findKing("w") then
+			return "king captured", "black wins"
+		end
+		if not self:isReady() then
+			return "ongoing"
+		end
+	end
 	if self.variant == "FogOfWar" then
 		if not self:findKing("b") then
 			return "king captured", "white wins"

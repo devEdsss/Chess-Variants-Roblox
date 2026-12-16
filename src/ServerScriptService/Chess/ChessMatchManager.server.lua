@@ -45,12 +45,13 @@ local setBoardEvent = remotes:WaitForChild("SetBoard")
 local buyItemEvent = remotes:WaitForChild("BuyItem")
 local promptPurchaseEvent = remotes:WaitForChild("PromptPurchase")
 
+local PICK_SECONDS = 30 -- Secret Queen: then a pawn is chosen at random
 local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 local DROP_TYPES = { P = true, N = true, B = true, R = true, Q = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true }
+local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true, SecretQueen = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -110,7 +111,7 @@ function Match.new(whitePlayer, blackPlayer, preset, categoryName, mode, ranked)
 	self.clockSeconds = { w = preset.Seconds, b = preset.Seconds }
 	self.increment = preset.Increment
 	self.activeColor = "w"
-	self.clockRunning = true
+	self.clockRunning = self.rules:isReady() -- clocks wait for secret picks
 	self.lastTick = os.clock()
 	self.drawOfferBy = nil
 	self.rematchVotes = {}
@@ -224,7 +225,25 @@ function Match:buildState(forPlayer)
 			end
 		end
 	end
+	local secretSquares, needsPick, picking = nil, false, false
+	if self.mode == "SecretQueen" then
+		if self.phase == "playing" then
+			-- Each player only ever learns their OWN secret, and only the
+			-- side to move gets the move list (it would expose the pawn)
+			secretSquares = self.rules:getSecretSquares(yourColor)
+			if self.rules.turn ~= yourColor then
+				legalMoves = {}
+			end
+			picking = not self.rules:isReady()
+			needsPick = not self.rules.secretPicked[yourColor]
+		else
+			secretSquares = self.rules:getSecretSquares(nil) -- reveal both
+		end
+	end
 	return {
+		secretSquares = secretSquares,
+		needsPick = needsPick,
+		picking = picking,
 		board = board,
 		visible = visible,
 		ply = #history,
@@ -277,11 +296,29 @@ local function isValidSquare(sq)
 		and sq.rank >= 1 and sq.rank <= 8
 end
 
+function Match:handlePick(color, square)
+	if not self.rules:pickSecret(color, square.file, square.rank) then
+		return
+	end
+	if self.rules:isReady() then
+		self.clockRunning = true
+		self.lastTick = os.clock()
+	end
+	self:broadcastState()
+end
+
 function Match:handleRequestMove(player, move)
 	if self.phase ~= "playing" then
 		return
 	end
 	local color = self:colorOf(player)
+	-- Secret Queen: both players pick at once, whoever's turn it is
+	if color and type(move) == "table" and move.pick ~= nil then
+		if isValidSquare(move.pick) then
+			self:handlePick(color, move.pick)
+		end
+		return
+	end
 	if not color or color ~= self.rules.turn then
 		return -- not this player's turn
 	end
@@ -325,7 +362,8 @@ function Match:handleRequestMove(player, move)
 	self.drawOfferBy = nil -- a move invalidates any pending draw offer
 
 	local status, detail = self.rules:getGameStatus()
-	if (self.mode == "Duck" or self.mode == "FogOfWar") and (status == "king captured" or status == "stalemate") then
+	if (status == "king captured" and self.mode ~= "Classic")
+		or (status == "stalemate" and (self.mode == "Duck" or self.mode == "FogOfWar")) then
 		self:endGame(status, detail, detail == "white wins" and "w" or "b")
 	elseif status == "checkmate" then
 		-- The side that just moved delivered mate.
@@ -448,6 +486,16 @@ startMatch = function(whitePlayer, blackPlayer, preset, categoryName, mode, rank
 	PlayerData.setActiveCategory(whitePlayer, categoryName)
 	PlayerData.setActiveCategory(blackPlayer, categoryName)
 	match:broadcastState()
+	if mode == "SecretQueen" then
+		task.delay(PICK_SECONDS, function()
+			for _, color in { "w", "b" } do
+				if match.phase == "playing" and not match.rules.secretPicked[color] then
+					local rank = color == "w" and 2 or 7
+					match:handlePick(color, { file = math.random(8), rank = rank })
+				end
+			end
+		end)
+	end
 end
 
 -- Tells the client to show the main menu again.
