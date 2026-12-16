@@ -50,7 +50,7 @@ local DROP_TYPES = { P = true, N = true, B = true, R = true, Q = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true }
+local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -200,8 +200,34 @@ function Match:buildState(forPlayer)
 	if opponent then
 		opponentSkin = PlayerData.getEquippedSkin(opponent)
 	end
+	local board = serializeBoard(self.rules)
+	local visible = nil
+	-- Fog of War: strip everything this player cannot see BEFORE sending.
+	-- The whole board is revealed once the game is over.
+	if self.mode == "FogOfWar" and self.phase == "playing" then
+		visible = self.rules:getVisibleSquares(yourColor)
+		for i = 1, 64 do
+			if not visible[i] then
+				board[i] = ""
+			end
+		end
+		local myTurn = self.rules.turn == yourColor
+		if not myTurn then
+			legalMoves = {} -- never send the opponent's moves
+		end
+		-- After my own move it is not my turn. The opponent's move is only
+		-- sent if both of its squares are in view.
+		if lastMove and myTurn then
+			local from, to = lastMove.from, lastMove.to
+			if not (visible[(from.rank - 1) * 8 + from.file] and visible[(to.rank - 1) * 8 + to.file]) then
+				lastMove = nil
+			end
+		end
+	end
 	return {
-		board = serializeBoard(self.rules),
+		board = board,
+		visible = visible,
+		ply = #history,
 		turn = self.rules.turn,
 		yourColor = yourColor,
 		legalMoves = legalMoves,
@@ -299,7 +325,7 @@ function Match:handleRequestMove(player, move)
 	self.drawOfferBy = nil -- a move invalidates any pending draw offer
 
 	local status, detail = self.rules:getGameStatus()
-	if self.mode == "Duck" and (status == "king captured" or status == "stalemate") then
+	if (self.mode == "Duck" or self.mode == "FogOfWar") and (status == "king captured" or status == "stalemate") then
 		self:endGame(status, detail, detail == "white wins" and "w" or "b")
 	elseif status == "checkmate" then
 		-- The side that just moved delivered mate.

@@ -289,8 +289,8 @@ function ChessRules:isSquareAttacked(file, rank, byColor, includeKing)
 end
 
 function ChessRules:isInCheck(color)
-	if self.variant == "Duck" then
-		return false -- no check in Duck chess
+	if self.variant == "Duck" or self.variant == "FogOfWar" then
+		return false -- no check in these variants
 	end
 	if self.variant == "Atomic" then
 		return self:isAtomicCheck(color)
@@ -357,7 +357,7 @@ function ChessRules:generateCastlingMoves(file, rank, color, moves)
 	end
 	local enemy = enemyOf(color)
 	-- Duck chess allows castling out of, through and into attacks
-	local ignoreAttacks = self.variant == "Duck"
+	local ignoreAttacks = self.variant == "Duck" or self.variant == "FogOfWar"
 	local function safe(f)
 		return ignoreAttacks or not self:isSquareAttacked(f, homeRank, enemy)
 	end
@@ -503,6 +503,12 @@ function ChessRules:getLegalMoves(color)
 		end
 		return self:generatePseudoMoves(color)
 	end
+	if self.variant == "FogOfWar" then
+		if not self:findKing("w") or not self:findKing("b") then
+			return {}
+		end
+		return self:generatePseudoMoves(color)
+	end
 	local pseudo = self:generatePseudoMoves(color)
 	local legal = {}
 	if self.variant == "Atomic" then
@@ -636,6 +642,32 @@ function ChessRules:makeDrop(move)
 	return false, "illegal drop"
 end
 
+-- Fog of War: a 64-array of booleans. A color sees its own pieces and
+-- every square they can move to or capture on.
+function ChessRules:getVisibleSquares(color)
+	local visible = table.create(64, false)
+	for i = 1, 64 do
+		local p = self.board[i]
+		if p and p.color == color then
+			visible[i] = true
+		end
+	end
+	local view = self:clone()
+	if color ~= self.turn then
+		view.enPassant = nil -- only the side to move can capture en passant
+	end
+	for _, m in view:generatePseudoMoves(color) do
+		visible[idx(m.to.file, m.to.rank)] = true
+		local ep = view.enPassant
+		local p = view.board[idx(m.from.file, m.from.rank)]
+		if ep and p.type == "P" and sameSquare(m.to, ep) then
+			-- also reveal the pawn that can be taken
+			visible[idx(m.to.file, m.from.rank)] = true
+		end
+	end
+	return visible
+end
+
 function ChessRules:positionKey()
 	local parts = {}
 	for rank = 1, 8 do
@@ -723,6 +755,24 @@ end
 -- "checkmate" | "stalemate" | "insufficient material" | "threefold repetition"
 -- | "50-move rule" | "check" | "ongoing"
 function ChessRules:getGameStatus()
+	if self.variant == "FogOfWar" then
+		if not self:findKing("b") then
+			return "king captured", "white wins"
+		end
+		if not self:findKing("w") then
+			return "king captured", "black wins"
+		end
+		if #self:getLegalMoves(self.turn) == 0 then
+			return "stalemate", "draw"
+		end
+		if self:isThreefoldRepetition() then
+			return "threefold repetition", "draw"
+		end
+		if self:isFiftyMoveDraw() then
+			return "50-move rule", "draw"
+		end
+		return "ongoing"
+	end
 	if self.variant == "Duck" then
 		if not self:findKing("b") then
 			return "king captured", "white wins"

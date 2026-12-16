@@ -418,6 +418,46 @@ c:makeDrop({ drop = "P", to = sq(1, 2) })
 c:makeMove(mv(4, 8, 5, 8))
 check("zh: pawn dropped on its start rank can advance two", hasMove(c:getLegalMoves(), 1, 2, 1, 4))
 
+-- Fog of War
+local function at(file, rank)
+	return (rank - 1) * 8 + file
+end
+
+local f = ChessRules.new("FogOfWar")
+local seen = f:getVisibleSquares("w")
+check("fog: sees own pieces and reachable squares", seen[at(5, 1)] and seen[at(5, 4)])
+check("fog: does not see the enemy side at the start", not seen[at(5, 5)] and not seen[at(5, 7)])
+
+f:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 4, rank = 4 },
+	{ color = "b", type = "P", file = 4, rank = 5 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+seen = f:getVisibleSquares("w")
+check("fog: a blocked pawn cannot see ahead", not seen[at(4, 5)])
+check("fog: a pawn does not see empty diagonals", not seen[at(3, 5)])
+
+f:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 4, rank = 5 },
+	{ color = "b", type = "P", file = 5, rank = 7 },
+	{ color = "b", type = "K", file = 8, rank = 8 },
+}, "b")
+f:makeMove(mv(5, 7, 5, 5))
+seen = f:getVisibleSquares("w")
+check("fog: en passant reveals the pawn and the passed square", seen[at(5, 5)] and seen[at(5, 6)])
+
+f:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "Q", file = 5, rank = 2 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+check("fog: no check warning", not f:isInCheck("b"))
+f:makeMove(mv(5, 2, 5, 8))
+local fogStatus, fogDetail = f:getGameStatus()
+check("fog: capturing the king wins", fogStatus == "king captured" and fogDetail == "white wins")
+
 print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	warn("CHESS RULES TESTS FAILED")

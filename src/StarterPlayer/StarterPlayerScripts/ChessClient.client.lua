@@ -418,6 +418,15 @@ for rank = 1, 8 do
 			Visible = false,
 		}, sq)
 
+		local fogTint = make("Frame", {
+			Name = "Fog",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.fromRGB(12, 12, 18),
+			BackgroundTransparency = 0.25,
+			BorderSizePixel = 0,
+			Visible = false,
+		}, sq)
+
 		local checkTint = make("Frame", {
 			Name = "CheckTint",
 			Size = UDim2.fromScale(1, 1),
@@ -468,6 +477,7 @@ for rank = 1, 8 do
 			frame = sq,
 			lastTint = lastTint,
 			checkTint = checkTint,
+			fogTint = fogTint,
 			moveDot = moveDot,
 			captureRing = captureRing,
 			selStroke = selStroke,
@@ -1311,15 +1321,6 @@ end
 -- Move list (built on the client from the states it receives)
 ----------------------------------------------------------------
 
-local function boardsEqual(a, b)
-	for i = 1, 64 do
-		if a[i] ~= b[i] then
-			return false
-		end
-	end
-	return true
-end
-
 local function squareName(sq)
 	return FILES[sq.file] .. sq.rank
 end
@@ -1387,12 +1388,15 @@ end
 -- Returns true when the list of moves changed (new move or new game)
 local function updateHistory(prev, new, newMatch)
 	if newMatch or #history == 0 then
-		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck, pockets = new.pockets } }
+		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck, pockets = new.pockets, visible = new.visible, ply = new.ply } }
 		viewIndex = nil
 		return true
 	end
 	local top = history[#history]
-	if boardsEqual(top.board, new.board) then
+	if new.ply == top.ply then
+		-- Same move: duck placement, draw offer, or the fog lifting at the end
+		top.board = new.board
+		top.visible = new.visible
 		top.status = new.status
 		top.turn = new.turn
 		-- A duck placement completes the last ply: append it to the notation
@@ -1413,6 +1417,8 @@ local function updateHistory(prev, new, newMatch)
 		turn = new.turn,
 		duck = new.duck,
 		pockets = new.pockets,
+		visible = new.visible,
+		ply = new.ply,
 	}
 	return true
 end
@@ -1648,9 +1654,17 @@ renderHighlights = function()
 		sq.moveDot.Visible = false
 		sq.captureRing.Visible = false
 		sq.selStroke.Enabled = false
+		sq.fogTint.Visible = false
 	end
 	if not state then
 		return
+	end
+	local shown = viewEntry()
+	local visible = if shown then shown.visible else state.visible
+	if visible then
+		for i, sq in squareByIndex do
+			sq.fogTint.Visible = not visible[i]
+		end
 	end
 	local b = displayBoard()
 	local lm = displayLastMove()
@@ -2301,7 +2315,7 @@ local function applyState(newState)
 
 	local newMatch = prev == nil
 		or (prev.phase == "ended" and newState.phase == "playing")
-		or (newState.lastMove == nil and #history > 1)
+		or (newState.ply == 0 and #history > 1)
 	if newMatch then
 		-- Seat the player at the bottom (also fixes the board staying
 		-- flipped after a game as Black)

@@ -55,7 +55,7 @@ local VARIANTS = {
 	{ Key = "Duck", Title = "Duck", Available = true },
 	{ Key = "Atomic", Title = "Atomic", Available = true },
 	{ Key = "Crazyhouse", Title = "Crazyhouse", Available = true },
-	{ Key = "FogOfWar", Title = "Fog of War", Available = false },
+	{ Key = "FogOfWar", Title = "Fog of War", Available = true },
 	{ Key = "SecretQueen", Title = "Secret Queen", Available = false },
 	{ Key = "DiceChess", Title = "Dice Chess", Available = false },
 }
