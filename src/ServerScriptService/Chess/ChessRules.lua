@@ -88,6 +88,18 @@ local function applyMoveRaw(self, move)
 		end
 	end
 
+	-- Bughouse: the captured piece does NOT join this board's reserve. It
+	-- goes to the capturer's partner on the other board, so the match
+	-- manager reads lastCapture right after the move and passes it on.
+	-- (A promoted piece reverts to a pawn.)
+	self.lastCapture = nil
+	if self.variant == "Bughouse" and captured then
+		local kind = captured.promoted and "P" or captured.type
+		if kind ~= "K" then
+			self.lastCapture = { kind = kind, by = piece.color }
+		end
+	end
+
 	-- A revealed secret queen is an ordinary-looking queen from now on
 	if reveals then
 		piece = { color = piece.color, type = "Q", exPawn = true }
@@ -945,12 +957,27 @@ function ChessRules:placeDuck(square)
 	return true
 end
 
+-- Variants with reserves and drops.
+function ChessRules:hasPockets()
+	return self.variant == "Crazyhouse" or self.variant == "Bughouse"
+end
+
+-- Bughouse: a piece captured on the partner board arrives in this
+-- board's reserve for `color`. Kings are ignored; pieces are never lost.
+function ChessRules:addToPocket(color, kind)
+	if self:hasPockets() and self.pockets[color] and self.pockets[color][kind] ~= nil then
+		self.pockets[color][kind] += 1
+		return true
+	end
+	return false
+end
+
 -- Crazyhouse: every legal drop for a color, as { drop = type, to = square }.
 -- Kept separate from getLegalMoves because drops have no "from" square.
 function ChessRules:getLegalDrops(color)
 	color = color or self.turn
 	local drops = {}
-	if self.variant ~= "Crazyhouse" then
+	if not self:hasPockets() then
 		return drops
 	end
 	-- A drop can never expose your own king, so only test when in check
@@ -1065,7 +1092,7 @@ function ChessRules:positionKey()
 	if self.duck then
 		parts[#parts + 1] = "duck" .. self.duck.file .. self.duck.rank
 	end
-	if self.variant == "Crazyhouse" then
+	if self:hasPockets() then
 		for _, color in { "w", "b" } do
 			for _, kind in DROP_TYPES do
 				parts[#parts + 1] = tostring(self.pockets[color][kind])
@@ -1235,7 +1262,7 @@ function ChessRules:getGameStatus()
 		return "stalemate", "draw"
 	end
 	-- Pieces come back in Crazyhouse, so no material or 50-move draws
-	local classicDraws = self.variant ~= "Crazyhouse"
+	local classicDraws = not self:hasPockets()
 	if classicDraws and self:isInsufficientMaterial() then
 		return "insufficient material", "draw"
 	end

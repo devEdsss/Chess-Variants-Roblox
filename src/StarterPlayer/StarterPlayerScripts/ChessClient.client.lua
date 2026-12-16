@@ -135,6 +135,8 @@ local layoutMode = "full" -- "full", "medium" or "portrait"
 local clockSnapshot = nil -- { w, b, activeColor, running, playing, myColor, at }
 
 -- Forward declarations (these reference each other)
+local partnerPlace -- Bughouse partner board (defined below)
+local partnerRender
 local createPieceLabel
 local createPieceLabel_glyph
 local createDuckLabel
@@ -529,6 +531,38 @@ for _, key in { "top", "bottom" } do
 		Padding = UDim.new(0, 6),
 	}, row)
 	pocketUI[key] = row
+end
+
+-- Bughouse: a small read-only view of the PARTNER's board, with its clocks
+-- and reserves. Seen from the partner's side (partner at the bottom).
+local partnerUI = { squares = {}, view = nil, at = 0 }
+do
+	local frame = make("Frame", {
+		Name = "PartnerBoard",
+		BackgroundColor3 = palette.Panel,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 12,
+	}, root)
+	round(frame, 10)
+	stroke(frame, palette.Accent, 2, 0.3)
+	partnerUI.frame = frame
+	partnerUI.title = textLabel(frame, "Title", "Partner board", 12, Enum.Font.GothamBold, palette.Text, Enum.TextXAlignment.Left)
+	partnerUI.topLine = textLabel(frame, "Top", "", 12, Enum.Font.RobotoMono, palette.Text, Enum.TextXAlignment.Left)
+	partnerUI.bottomLine = textLabel(frame, "Bottom", "", 12, Enum.Font.RobotoMono, palette.Text, Enum.TextXAlignment.Left)
+	partnerUI.grid = make("Frame", { Name = "Grid", BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 13 }, frame)
+	for i = 1, 64 do
+		local cell = make("TextLabel", {
+			Name = "Sq" .. i,
+			BackgroundColor3 = Color3.fromRGB(236, 240, 228),
+			BorderSizePixel = 0,
+			Text = "",
+			TextScaled = true,
+			Font = Enum.Font.GothamBold,
+			ZIndex = 14,
+		}, partnerUI.grid)
+		partnerUI.squares[i] = cell
+	end
 end
 
 -- Dice Chess: the roll sits above or below the board, on the side of
@@ -1324,6 +1358,7 @@ layout = function()
 
 	board.Size = UDim2.fromOffset(boardSize, boardSize)
 	board.Position = UDim2.fromOffset(boardCx, boardCy)
+	partnerPlace(boardCx, boardCy, boardSize, vp)
 	for _, row in { pocketUI.top, pocketUI.bottom } do
 		row.Size = UDim2.fromOffset(boardSize, POCKET_H)
 	end
@@ -1889,6 +1924,136 @@ renderHighlights = function()
 		end
 	end
 end
+
+-- Bughouse partner board: redraw from the latest state push
+local function pocketText(pockets, color)
+	local parts = {}
+	for _, kind in { "Q", "R", "B", "N", "P" } do
+		local n = pockets and pockets[color] and pockets[color][kind] or 0
+		if n > 0 then
+			table.insert(parts, kind .. n)
+		end
+	end
+	return if #parts > 0 then table.concat(parts, " ") else "-"
+end
+
+partnerRender = function()
+	local bh = state and state.bughouse
+	partnerUI.frame.Visible = bh ~= nil and state.phase ~= nil
+	if not bh then
+		partnerUI.view = nil
+		return
+	end
+	local v = bh.partnerBoard
+	partnerUI.view = v
+	partnerUI.at = os.clock()
+	local mine = v.partnerColor or "w" -- partner's color: shown at the bottom
+	local flip = mine == "b"
+	local light, dark = Color3.fromRGB(236, 240, 228), palette.Accent
+	for rank = 1, 8 do
+		for file = 1, 8 do
+			local boardIdx = (rank - 1) * 8 + file
+			-- screen row 0 = top
+			local col = if flip then 8 - file else file - 1
+			local row = if flip then rank - 1 else 8 - rank
+			local cell = partnerUI.squares[row * 8 + col + 1]
+			cell.BackgroundColor3 = if (file + rank) % 2 == 0 then dark else light
+			local code = v.board[boardIdx]
+			if code and code ~= "" then
+				cell.Text = GLYPHS[string.sub(code, 1, 1)][string.sub(code, 2, 2)]
+				cell.TextColor3 = if string.sub(code, 1, 1) == "w" then Color3.fromRGB(255, 255, 255) else Color3.fromRGB(20, 20, 20)
+			else
+				cell.Text = ""
+			end
+			local lm = v.lastMove
+			local isLast = lm and lm.from and lm.to and ((lm.from.file == file and lm.from.rank == rank) or (lm.to.file == file and lm.to.rank == rank))
+			if isLast then
+				cell.BackgroundColor3 = cell.BackgroundColor3:Lerp(Color3.fromRGB(246, 214, 79), 0.55)
+			end
+		end
+	end
+	local opp = if mine == "w" then "b" else "w"
+	partnerUI.title.Text = "Partner board \u{2022} " .. (if mine == "w" then v.whiteName else v.blackName)
+	partnerUI.reserve = { top = opp, bottom = mine }
+end
+
+local function partnerTick()
+	local v = partnerUI.view
+	if not v or not state or not state.bughouse then
+		return
+	end
+	local mine = v.partnerColor or "w"
+	local opp = if mine == "w" then "b" else "w"
+	local function clockOf(color)
+		local t = v.clocks[color]
+		if state.phase == "playing" and v.activeColor == color then
+			t -= os.clock() - partnerUI.at
+		end
+		return formatClock(math.max(t, 0))
+	end
+	local oppName = if opp == "w" then v.whiteName else v.blackName
+	local meName = if mine == "w" then v.whiteName else v.blackName
+	partnerUI.topLine.Text = string.format("%s  %s  [%s]", clockOf(opp), oppName, pocketText(v.pockets, opp))
+	partnerUI.bottomLine.Text = string.format("%s  %s  [%s]", clockOf(mine), meName, pocketText(v.pockets, mine))
+end
+
+-- Positions the partner board next to the main board when there is room,
+-- otherwise as a small overlay in the corner.
+partnerPlace = function(boardCx, boardCy, boardSize, vp)
+	local frame = partnerUI.frame
+	if not (state and state.bughouse) then
+		frame.Visible = false
+		return
+	end
+	local pad, head, foot = 6, 18, 16
+	local cell = math.clamp(math.floor(boardSize * 0.36), 120, 230)
+	local limitRight, limitLeft
+	if layoutMode == "full" then
+		limitRight = vp.X - GAP - RIGHT_W - GAP
+		limitLeft = GAP + LEFT_W + GAP
+	elseif layoutMode == "medium" then
+		limitRight = vp.X - GAP - (RIGHT_W - 20) - GAP
+		limitLeft = GAP
+	else
+		limitRight, limitLeft = vp.X, 0
+	end
+	local w = cell + pad * 2
+	local h = head + foot * 2 + cell + pad * 2
+	local boardLeft, boardRight = boardCx - boardSize / 2, boardCx + boardSize / 2
+	local x, y
+	if layoutMode ~= "portrait" and boardRight + 10 + w <= limitRight then
+		x, y = boardRight + 10, boardCy - boardSize / 2
+	elseif layoutMode ~= "portrait" and boardLeft - 10 - w >= limitLeft then
+		x, y = boardLeft - 10 - w, boardCy - boardSize / 2
+	else
+		-- No room beside the board: a compact overlay in the top-right corner
+		cell = 104
+		w, h = cell + pad * 2, head + foot * 2 + cell + pad * 2
+		x, y = vp.X - w - 6, 6
+	end
+	frame.Position = UDim2.fromOffset(x, y)
+	frame.Size = UDim2.fromOffset(w, h)
+	partnerUI.title.Position = UDim2.fromOffset(pad, 2)
+	partnerUI.title.Size = UDim2.fromOffset(w - pad * 2, head)
+	partnerUI.topLine.Position = UDim2.fromOffset(pad, head)
+	partnerUI.topLine.Size = UDim2.fromOffset(w - pad * 2, foot)
+	partnerUI.grid.Position = UDim2.fromOffset(pad, head + foot)
+	partnerUI.grid.Size = UDim2.fromOffset(cell, cell)
+	partnerUI.bottomLine.Position = UDim2.fromOffset(pad, head + foot + cell + 2)
+	partnerUI.bottomLine.Size = UDim2.fromOffset(w - pad * 2, foot)
+	for i, sqLabel in partnerUI.squares do
+		local row, col = math.floor((i - 1) / 8), (i - 1) % 8
+		sqLabel.Size = UDim2.fromOffset(cell / 8, cell / 8)
+		sqLabel.Position = UDim2.fromOffset(col * cell / 8, row * cell / 8)
+	end
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		partnerTick()
+	end
+end)
 
 local function updateStatus()
 	if not state then
@@ -2494,6 +2659,7 @@ local function applyState(newState)
 		-- Menu or searching: the main menu owns the screen.
 		gui.Enabled = false
 		state = nil
+		partnerUI.frame.Visible = false
 		history = {}
 		viewIndex = nil
 		clockSnapshot = nil
@@ -2519,17 +2685,25 @@ local function applyState(newState)
 	end
 	local listChanged = updateHistory(prev, newState, newMatch)
 
-	selected = nil
-	selectedDrop = nil
-	pendingPromotion = nil
-	promoOverlay.Visible = false
+	-- Bughouse: a push caused by the PARTNER's board (same ply and turn
+	-- here) must not drop your current selection or replay the last slide
+	local partnerOnly = newState.bughouse ~= nil and prev ~= nil and not newMatch
+		and prev.ply == newState.ply and prev.turn == newState.turn
+		and prev.phase == "playing" and newState.phase == "playing"
+	if not partnerOnly then
+		selected = nil
+		selectedDrop = nil
+		pendingPromotion = nil
+		promoOverlay.Visible = false
+	end
 	layout()
 	-- Don't replay the piece slide when only the duck moved
 	local duckPlaced = prev ~= nil and prev.awaitingDuck and not newState.awaitingDuck
 		and newState.phase == "playing"
 	-- Dice Chess: a skipped turn must not replay the previous move
 	local passed = newState.dice ~= nil and prev ~= nil and prev.ply == newState.ply
-	renderPieces(prev ~= nil and not newMatch and not duckPlaced and not passed)
+	renderPieces(prev ~= nil and not newMatch and not duckPlaced and not passed and not partnerOnly)
+	partnerRender()
 	renderHighlights()
 	updateStatus()
 	updateMatchControls()

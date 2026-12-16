@@ -40,8 +40,17 @@ local promptPurchaseEvent = remotes:WaitForChild("PromptPurchase")
 
 local palette = SkinConfig.Palette
 local lockedColor = palette.Locked or Color3.fromRGB(217, 180, 91)
-local LIGHT_SQUARE = Color3.fromRGB(236, 240, 228)
-local DARK_SQUARE = palette.Accent
+-- Square colours follow the equipped board skin, the same one the game
+-- uses (falls back to the base board config until the attribute loads).
+local function boardColors()
+	local skin = SkinConfig.Boards[player:GetAttribute("ChessEquippedBoard")]
+		or SkinConfig.Boards[SkinConfig.ActiveBoard]
+	local light = skin and skin.LightSquare or SkinConfig.Board.LightSquare
+	local dark = skin and skin.DarkSquare or SkinConfig.Board.DarkSquare
+	local border = skin and skin.BorderColor or SkinConfig.Board.BorderColor
+	return light, dark, border
+end
+local menuSquares = {} -- { frame, light = bool }
 
 -- Selection state
 local selectedMode = "Classic"
@@ -51,7 +60,7 @@ local ranked = true
 
 local VARIANTS = {
 	{ Key = "Classic", Title = "Classic", Available = true },
-	{ Key = "Bughouse", Title = "Bughouse", Available = false },
+	{ Key = "Bughouse", Title = "Bughouse", Available = true },
 	{ Key = "Duck", Title = "Duck", Available = true },
 	{ Key = "Atomic", Title = "Atomic", Available = true },
 	{ Key = "Crazyhouse", Title = "Crazyhouse", Available = true },
@@ -1227,7 +1236,10 @@ for row = 1, 8 do
 		sq.Name = "Sq_" .. row .. "_" .. col
 		sq.LayoutOrder = (row - 1) * 8 + col
 		sq.BorderSizePixel = 0
-		sq.BackgroundColor3 = if (row + col) % 2 == 0 then LIGHT_SQUARE else DARK_SQUARE
+		local isLight = (row + col) % 2 == 0
+		local lightColor, darkColor = boardColors()
+		sq.BackgroundColor3 = if isLight then lightColor else darkColor
+		table.insert(menuSquares, { frame = sq, light = isLight })
 		sq.Parent = boardInner
 
 		local glyph, tint, pieceColor, pieceType
@@ -1251,6 +1263,16 @@ for row = 1, 8 do
 		end
 	end
 end
+
+local function applyMenuBoardSkin()
+	local lightColor, darkColor, borderColor = boardColors()
+	boardHolder.BackgroundColor3 = borderColor
+	for _, entry in menuSquares do
+		entry.frame.BackgroundColor3 = if entry.light then lightColor else darkColor
+	end
+end
+applyMenuBoardSkin()
+player:GetAttributeChangedSignal("ChessEquippedBoard"):Connect(applyMenuBoardSkin)
 
 ----------------------------------------------------------------
 -- Right panel: opponent (top) and you (bottom)
@@ -1410,6 +1432,9 @@ local function setSearching(info)
 		end
 		table.insert(parts, info.category .. " \u{2022} " .. (info.presetLabel or ""))
 		table.insert(parts, if info.ranked then "Ranked" else "Casual")
+		if info.mode == "Bughouse" and info.queued then
+			table.insert(parts, string.format("%d/4 players", info.queued))
+		end
 	end
 	searchInfo.Text = table.concat(parts, " \u{2022} ")
 end

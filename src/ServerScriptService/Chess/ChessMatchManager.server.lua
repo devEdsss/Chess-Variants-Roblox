@@ -52,7 +52,7 @@ local DROP_TYPES = { P = true, N = true, B = true, R = true, Q = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true, SecretQueen = true, DiceChess = true }
+local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true, SecretQueen = true, DiceChess = true, Bughouse = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -63,6 +63,13 @@ local lastSearch = {}
 
 -- Forward declarations (these reference each other)
 local startMatch
+local startBughouse
+local pushMenuState
+local serializeBoard
+local isValidSquare
+local enemyColor = function(color)
+	return color == "w" and "b" or "w"
+end
 local notifyWaiting
 local tryPairPlayers
 
@@ -177,7 +184,7 @@ function Match:endGame(status, statusDetail, winnerColor)
 	self:broadcastState()
 end
 
-local function serializeBoard(rules)
+serializeBoard = function(rules)
 	local out = table.create(64)
 	for i = 1, 64 do
 		local piece = rules.board[i]
@@ -301,7 +308,7 @@ end
 -- Request handlers (all validated)
 ----------------------------------------------------------------
 
-local function isValidSquare(sq)
+isValidSquare = function(sq)
 	return type(sq) == "table"
 		and type(sq.file) == "number" and sq.file % 1 == 0
 		and type(sq.rank) == "number" and sq.rank % 1 == 0
@@ -522,6 +529,380 @@ function Match:handleDisconnect(player)
 end
 
 ----------------------------------------------------------------
+-- Bughouse: 4 players, 2 teams, 2 boards
+--
+-- Board 1 and Board 2 each run their own ChessRules ("Bughouse"
+-- variant). Partners sit on different boards with opposite colors:
+--   Team A = White on board 1 + Black on board 2
+--   Team B = Black on board 1 + White on board 2
+-- A piece captured on one board goes to the capturer's partner's
+-- reserve on the other board (see ChessRules lastCapture).
+-- The first checkmate or timeout on either board ends the game.
+----------------------------------------------------------------
+
+local BughouseMatch = {}
+BughouseMatch.__index = BughouseMatch
+
+local function teamAt(board, color)
+	return ((board == 1) == (color == "w")) and "A" or "B"
+end
+
+-- seats = { [1] = { w = player, b = player }, [2] = { w = player, b = player } }
+function BughouseMatch.new(seats, preset, categoryName, ranked)
+	local self = setmetatable({}, BughouseMatch)
+	self.isBughouse = true
+	self.seats = seats
+	self.rules = { ChessRules.new("Bughouse"), ChessRules.new("Bughouse") }
+	self.preset = preset
+	self.categoryName = categoryName
+	self.mode = "Bughouse"
+	self.ranked = ranked
+	self.eloApplied = false
+	self.phase = "playing"
+	self.status = "ongoing"
+	self.statusDetail = nil
+	self.increment = preset.Increment
+	local now = os.clock()
+	self.clocks = {
+		{ w = preset.Seconds, b = preset.Seconds, active = "w", last = now },
+		{ w = preset.Seconds, b = preset.Seconds, active = "w", last = now },
+	}
+	self.drawOffer = nil -- { by = player, accepted = { [player] = true } }
+	self.rematchVotes = {}
+	return self
+end
+
+function BughouseMatch:players()
+	local list = {}
+	for board = 1, 2 do
+		for _, color in { "w", "b" } do
+			list[#list + 1] = self.seats[board][color]
+		end
+	end
+	return list
+end
+
+-- Returns board (1/2) and color ("w"/"b") of a player, or nil.
+function BughouseMatch:seatOf(player)
+	for board = 1, 2 do
+		for _, color in { "w", "b" } do
+			if self.seats[board][color] == player then
+				return board, color
+			end
+		end
+	end
+	return nil
+end
+
+function BughouseMatch:partnerOf(player)
+	local board, color = self:seatOf(player)
+	if not board then
+		return nil
+	end
+	return self.seats[3 - board][enemyColor(color)]
+end
+
+function BughouseMatch:remainingOf(board, color)
+	local c = self.clocks[board]
+	local remaining = c[color]
+	if self.phase == "playing" and color == c.active then
+		remaining -= os.clock() - c.last
+	end
+	return math.max(remaining, 0)
+end
+
+function BughouseMatch:settleClock(board)
+	local c = self.clocks[board]
+	if self.phase == "playing" then
+		c[c.active] = self:remainingOf(board, c.active)
+	end
+	c.last = os.clock()
+end
+
+local function teamNames(self, team)
+	local names = {}
+	for board = 1, 2 do
+		for _, color in { "w", "b" } do
+			if teamAt(board, color) == team then
+				local p = self.seats[board][color]
+				names[#names + 1] = p and p.Name or "?"
+			end
+		end
+	end
+	return table.concat(names, " & ")
+end
+
+-- winningTeam: "A", "B" or nil (draw)
+function BughouseMatch:endGame(status, detail, winningTeam)
+	if self.phase ~= "playing" then
+		return
+	end
+	self:settleClock(1)
+	self:settleClock(2)
+	self.phase = "ended"
+	self.status = status
+	self.statusDetail = detail
+	self.drawOffer = nil
+
+	local economy = SkinConfig.Economy
+	for board = 1, 2 do
+		for _, color in { "w", "b" } do
+			local p = self.seats[board][color]
+			if p then
+				PlayerData.awardTokens(p, economy.MatchReward)
+				if winningTeam and teamAt(board, color) == winningTeam then
+					PlayerData.awardTokens(p, economy.WinBonus + (self.ranked and economy.RankedWinBonus or 0))
+				end
+			end
+		end
+	end
+
+	-- Elo: each board is a head-to-head, scored by the TEAM result.
+	if self.ranked and not self.eloApplied then
+		self.eloApplied = true
+		for board = 1, 2 do
+			local white, black = self.seats[board].w, self.seats[board].b
+			if white and black then
+				local whiteScore = 0.5
+				if winningTeam then
+					whiteScore = teamAt(board, "w") == winningTeam and 1 or 0
+				end
+				PlayerData.applyMatchResult(white, black, self.categoryName, whiteScore)
+			end
+		end
+	end
+	self:broadcastState()
+end
+
+function BughouseMatch:buildPartnerView(board, forPlayer)
+	local rules = self.rules[board]
+	local history = rules.moveHistory
+	local c = self.clocks[board]
+	return {
+		board = serializeBoard(rules),
+		turn = rules.turn,
+		lastMove = history[#history],
+		pockets = rules.pockets,
+		clocks = { w = self:remainingOf(board, "w"), b = self:remainingOf(board, "b") },
+		activeColor = c.active,
+		whiteName = self.seats[board].w and self.seats[board].w.Name or "",
+		blackName = self.seats[board].b and self.seats[board].b.Name or "",
+		-- the viewing player's partner sits on this board
+		partnerColor = select(2, self:seatOf(self:partnerOf(forPlayer))),
+	}
+end
+
+function BughouseMatch:buildState(forPlayer)
+	local board, yourColor = self:seatOf(forPlayer)
+	board = board or 1
+	yourColor = yourColor or "w"
+	local rules = self.rules[board]
+	local playing = self.phase == "playing"
+	local myTurn = playing and rules.turn == yourColor
+	local history = rules.moveHistory
+	local opponent = self.seats[board][enemyColor(yourColor)]
+	local partner = self:partnerOf(forPlayer)
+	local c = self.clocks[board]
+
+	local opponentSkin = nil
+	if opponent then
+		opponentSkin = PlayerData.getEquippedSkin(opponent)
+	end
+
+	local status, detail = self.status, self.statusDetail
+	if playing then
+		status = rules:isInCheck(rules.turn) and "check" or "ongoing"
+	end
+
+	-- Draw offers need all four players. The client shows Accept/Decline
+	-- to the color that is NOT drawOfferBy, so report the opposite color
+	-- to anyone who has not answered yet.
+	local drawOfferBy = nil
+	if self.drawOffer then
+		local answered = self.drawOffer.by == forPlayer or self.drawOffer.accepted[forPlayer]
+		drawOfferBy = answered and yourColor or enemyColor(yourColor)
+	end
+
+	return {
+		turnNumber = rules.turnNumber,
+		board = serializeBoard(rules),
+		ply = #history,
+		turn = rules.turn,
+		yourColor = yourColor,
+		legalMoves = myTurn and rules:getLegalMoves(yourColor) or {},
+		lastMove = history[#history],
+		pockets = rules.pockets,
+		legalDrops = myTurn and rules:getLegalDrops(yourColor) or {},
+		status = status,
+		statusDetail = detail,
+		practice = false,
+		phase = self.phase,
+		mode = "Bughouse",
+		ranked = self.ranked,
+		clocks = { w = self:remainingOf(board, "w"), b = self:remainingOf(board, "b") },
+		activeColor = c.active,
+		clockRunning = playing,
+		timeControl = {
+			name = self.categoryName,
+			seconds = self.preset.Seconds,
+			increment = self.preset.Increment,
+		},
+		drawOfferBy = drawOfferBy,
+		opponentName = opponent and opponent.Name or "",
+		opponentSkin = opponentSkin,
+		bughouse = {
+			boardNumber = board,
+			partnerName = partner and partner.Name or "",
+			yourTeam = teamAt(board, yourColor),
+			teamA = teamNames(self, "A"),
+			teamB = teamNames(self, "B"),
+			partnerBoard = self:buildPartnerView(3 - board, forPlayer),
+		},
+	}
+end
+
+function BughouseMatch:broadcastState()
+	for _, player in self:players() do
+		if player and player.Parent then
+			gameStateEvent:FireClient(player, self:buildState(player))
+		end
+	end
+end
+
+function BughouseMatch:handleRequestMove(player, move)
+	if self.phase ~= "playing" or type(move) ~= "table" then
+		return
+	end
+	local board, color = self:seatOf(player)
+	if not board then
+		return
+	end
+	local rules = self.rules[board]
+	if rules.turn ~= color then
+		return -- not this player's turn on their board
+	end
+
+	if move.drop ~= nil then
+		if not DROP_TYPES[move.drop] or not isValidSquare(move.to) or not rules:makeDrop(move) then
+			return
+		end
+	else
+		if not isValidSquare(move.from) or not isValidSquare(move.to) then
+			return
+		end
+		if move.promotion ~= nil and not PROMOTION_TYPES[move.promotion] then
+			return
+		end
+		if not rules:makeMove(move) then
+			return
+		end
+		-- Pass the captured piece to the mover's partner on the other board
+		local capture = rules.lastCapture
+		if capture then
+			self.rules[3 - board]:addToPocket(enemyColor(capture.by), capture.kind)
+			rules.lastCapture = nil
+		end
+	end
+
+	-- Clock bookkeeping for this board only
+	self:settleClock(board)
+	local c = self.clocks[board]
+	c[color] += self.increment
+	c.active = rules.turn
+	c.last = os.clock()
+	self.drawOffer = nil -- any move cancels a pending draw offer
+
+	local status, detail = rules:getGameStatus()
+	if status == "checkmate" then
+		-- The side that just moved delivered mate: its team wins both boards
+		local winner = teamAt(board, color)
+		self:endGame("checkmate", teamNames(self, winner) .. " win by checkmate (board " .. board .. ")", winner)
+	elseif status == "stalemate" or status == "threefold repetition" then
+		self:endGame(status, "draw (board " .. board .. ")", nil)
+	else
+		self:broadcastState()
+	end
+end
+
+function BughouseMatch:handleResign(player)
+	if self.phase ~= "playing" then
+		return
+	end
+	local board, color = self:seatOf(player)
+	if not board then
+		return
+	end
+	local winner = teamAt(board, color) == "A" and "B" or "A"
+	self:endGame("resigned", teamNames(self, winner) .. " win \u{2014} " .. player.Name .. " resigned", winner)
+end
+
+function BughouseMatch:handleOfferDraw(player)
+	if self.phase ~= "playing" or self.drawOffer or not self:seatOf(player) then
+		return
+	end
+	self.drawOffer = { by = player, accepted = {} }
+	self:broadcastState()
+end
+
+function BughouseMatch:handleDrawResponse(player, accepted)
+	if self.phase ~= "playing" or not self.drawOffer or not self:seatOf(player) then
+		return
+	end
+	if player == self.drawOffer.by or self.drawOffer.accepted[player] then
+		return
+	end
+	if accepted ~= true then
+		self.drawOffer = nil -- one refusal cancels the offer
+		self:broadcastState()
+		return
+	end
+	self.drawOffer.accepted[player] = true
+	-- Draw once all four players agree (the offerer plus three others)
+	local count = 0
+	for _ in self.drawOffer.accepted do
+		count += 1
+	end
+	if count >= 3 then
+		self:endGame("draw agreed", "draw by agreement of all four players", nil)
+	else
+		self:broadcastState()
+	end
+end
+
+function BughouseMatch:handleRematchVote(player)
+	if self.phase ~= "ended" or not self:seatOf(player) then
+		return
+	end
+	self.rematchVotes[player] = true
+	for _, p in self:players() do
+		if not self.rematchVotes[p] then
+			self:broadcastState()
+			return
+		end
+	end
+	-- All four want a rematch: teams swap colors
+	local s = self.seats
+	local newSeats = {
+		{ w = s[1].b, b = s[1].w },
+		{ w = s[2].b, b = s[2].w },
+	}
+	for _, p in self:players() do
+		matchByPlayer[p] = nil
+	end
+	startBughouse(newSeats, self.preset, self.categoryName, self.ranked)
+end
+
+-- A player left (closed the game or left the server).
+function BughouseMatch:handleDisconnect(player)
+	local board, color = self:seatOf(player)
+	if board and self.phase == "playing" then
+		local winner = teamAt(board, color) == "A" and "B" or "A"
+		self:endGame("abandoned", teamNames(self, winner) .. " win \u{2014} " .. player.Name .. " left the game", winner)
+	end
+	matchByPlayer[player] = nil
+end
+
+----------------------------------------------------------------
 -- Matchmaking
 ----------------------------------------------------------------
 
@@ -547,15 +928,28 @@ startMatch = function(whitePlayer, blackPlayer, preset, categoryName, mode, rank
 end
 
 -- Tells the client to show the main menu again.
-function pushMenuState(player)
+startBughouse = function(seats, preset, categoryName, ranked)
+	local match = BughouseMatch.new(seats, preset, categoryName, ranked)
+	for _, p in match:players() do
+		matchByPlayer[p] = match
+		PlayerData.setActiveCategory(p, categoryName)
+	end
+	match:broadcastState()
+end
+
+pushMenuState = function(player)
 	if player and player.Parent then
 		gameStateEvent:FireClient(player, { phase = "menu" })
 	end
 end
 
 -- A state telling a queued player they are searching.
-local function buildWaitingState(entry)
+local function buildWaitingState(entry, queuedCount)
 	local preset = TimeControls.getPreset(entry.category, entry.presetIndex)
+	local detail = "Searching for an opponent\u{2026}"
+	if entry.mode == "Bughouse" then
+		detail = string.format("Searching for players (%d/4)\u{2026}", queuedCount or 1)
+	end
 	return {
 		board = table.create(64, ""),
 		turn = "w",
@@ -563,7 +957,7 @@ local function buildWaitingState(entry)
 		legalMoves = {},
 		lastMove = nil,
 		status = "waiting",
-		statusDetail = "Searching for an opponent\u{2026}",
+		statusDetail = detail,
 		practice = false,
 		phase = "waiting",
 		searching = {
@@ -571,6 +965,7 @@ local function buildWaitingState(entry)
 			category = entry.category,
 			presetLabel = preset and preset.Label or "",
 			ranked = entry.ranked,
+			queued = queuedCount,
 		},
 		clocks = nil,
 		activeColor = nil,
@@ -583,7 +978,15 @@ end
 
 notifyWaiting = function(entry)
 	if entry.player and entry.player.Parent then
-		gameStateEvent:FireClient(entry.player, buildWaitingState(entry))
+		-- Bughouse shows how many compatible players are queued (of 4)
+		local count = 0
+		for _, other in waitingQueue do
+			if other.mode == entry.mode and other.category == entry.category
+				and other.presetIndex == entry.presetIndex and other.ranked == entry.ranked then
+				count += 1
+			end
+		end
+		gameStateEvent:FireClient(entry.player, buildWaitingState(entry, count))
 	end
 end
 
@@ -612,6 +1015,44 @@ tryPairPlayers = function()
 		local first = waitingQueue[i]
 		if not first.player.Parent then
 			table.remove(waitingQueue, i)
+		elseif first.mode == "Bughouse" then
+			-- Bughouse needs four players with identical settings.
+			local group = {}
+			for j = i + 1, #waitingQueue do
+				local other = waitingQueue[j]
+				if other.player.Parent and sameSettings(first, other) then
+					group[#group + 1] = other
+				end
+			end
+			if #group >= 3 then
+				-- Take the three closest in rating to the longest-waiting player
+				table.sort(group, function(a, b)
+					return math.abs(a.rating - first.rating) < math.abs(b.rating - first.rating)
+				end)
+				local four = { first, group[1], group[2], group[3] }
+				for _, entry in four do
+					removeFromQueue(entry.player)
+				end
+				-- Balance teams: strongest + weakest vs the middle two
+				table.sort(four, function(a, b)
+					return a.rating > b.rating
+				end)
+				local teamX = { four[1].player, four[4].player }
+				local teamY = { four[2].player, four[3].player }
+				if math.random() < 0.5 then
+					teamX, teamY = teamY, teamX
+				end
+				-- Team A: White on board 1 + Black on board 2. Team B: the rest.
+				local seats = {
+					{ w = teamX[1], b = teamY[1] },
+					{ w = teamY[2], b = teamX[2] },
+				}
+				local preset, categoryName = TimeControls.getPreset(first.category, first.presetIndex)
+				startBughouse(seats, preset, categoryName, first.ranked)
+				-- Do not advance i: the queue shifted.
+			else
+				i += 1
+			end
 		else
 			local bestIndex, bestDiff = nil, math.huge
 			for j = i + 1, #waitingQueue do
@@ -763,7 +1204,10 @@ end)
 leaveMatchEvent.OnServerEvent:Connect(function(player)
 	local match = matchByPlayer[player]
 	if match then
-		if match.phase == "playing" then
+		if match.isBughouse then
+			-- Four seats: only the leaving player is released
+			match:handleDisconnect(player)
+		elseif match.phase == "playing" then
 			match:handleDisconnect(player)
 		else
 			matchByPlayer[match.white] = nil
@@ -869,7 +1313,20 @@ RunService.Heartbeat:Connect(function(dt)
 	end
 	accumulated = 0
 	for player, match in matchByPlayer do
-		if match.phase == "playing" and match.clockRunning then
+		if match.isBughouse then
+			-- Bughouse: a flag on EITHER board ends the game for both
+			if match.phase == "playing" then
+				for board = 1, 2 do
+					local active = match.clocks[board].active
+					if match.phase == "playing" and match:remainingOf(board, active) <= 0 then
+						match.clocks[board][active] = 0
+						local winner = teamAt(board, active) == "A" and "B" or "A"
+						local loser = match.seats[board][active]
+						match:endGame("timeout", teamNames(match, winner) .. " win on time (" .. (loser and loser.Name or "?") .. " flagged)", winner)
+					end
+				end
+			end
+		elseif match.phase == "playing" and match.clockRunning then
 			if match:remainingOf(match.activeColor) <= 0 then
 				local winnerColor = match.activeColor == "w" and "b" or "w"
 				local winner = match:playerOf(winnerColor)

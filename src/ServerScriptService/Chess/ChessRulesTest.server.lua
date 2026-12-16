@@ -639,6 +639,94 @@ do
 	print("dead-die move generation (s): " .. (os.clock() - t0))
 end
 
+-- Bughouse ---------------------------------------------------------
+do
+	local function sq(f, r)
+		return { file = f, rank = r }
+	end
+	local function bpc(color, kind, file, rank)
+		return { color = color, type = kind, file = file, rank = rank }
+	end
+
+	-- Captures do NOT go to the capturer's own reserve; they are reported
+	-- through lastCapture so the manager can hand them to the partner.
+	local b = ChessRules.new("Bughouse")
+	b:makeMove({ from = sq(5, 2), to = sq(5, 4) })
+	b:makeMove({ from = sq(4, 7), to = sq(4, 5) })
+	check("bughouse: no capture yet means no lastCapture", b.lastCapture == nil)
+	b:makeMove({ from = sq(5, 4), to = sq(4, 5) }) -- exd5
+	check("bughouse: capture reports the piece for the partner", b.lastCapture ~= nil and b.lastCapture.kind == "P" and b.lastCapture.by == "w")
+	check("bughouse: capturer's own reserve stays empty", b.pockets.w.P == 0 and b.pockets.b.P == 0)
+
+	-- A promoted piece reverts to a pawn when captured
+	local q = ChessRules.new("Bughouse")
+	q:setPosition({ bpc("w", "K", 5, 1), bpc("b", "K", 8, 8), bpc("w", "P", 1, 7), bpc("b", "R", 1, 2) }, "w")
+	q:makeMove({ from = sq(1, 7), to = sq(1, 8), promotion = "Q" }) -- a8=Q+
+	q:makeMove({ from = sq(1, 2), to = sq(1, 8) }) -- Rxa8 takes the promoted queen
+	check("bughouse: captured promoted piece reverts to a pawn", q.lastCapture ~= nil and q.lastCapture.kind == "P" and q.lastCapture.by == "b")
+
+	-- Pieces from the partner board arrive in the reserve and can be dropped
+	local d = ChessRules.new("Bughouse")
+	check("bughouse: addToPocket accepts a knight", d:addToPocket("w", "N"))
+	check("bughouse: reserve counts the knight", d.pockets.w.N == 1)
+	local drops = d:getLegalDrops("w")
+	local onD4, onE1 = false, false
+	for _, dr in drops do
+		if dr.drop == "N" and dr.to.file == 4 and dr.to.rank == 4 then onD4 = true end
+		if dr.to.file == 5 and dr.to.rank == 1 then onE1 = true end
+	end
+	check("bughouse: a knight may be dropped on an empty square", onD4)
+	check("bughouse: cannot drop onto an occupied square", not onE1)
+	check("bughouse: makeDrop succeeds and uses the piece", d:makeDrop({ drop = "N", to = sq(4, 4) }) and d.pockets.w.N == 0)
+	check("bughouse: a drop passes the turn", d.turn == "b")
+
+	-- Pawns cannot be dropped on rank 1 or 8, but may be dropped on rank 2
+	local pd = ChessRules.new("Bughouse")
+	pd:setPosition({ bpc("w", "K", 5, 1), bpc("b", "K", 5, 8) }, "w")
+	pd:addToPocket("w", "P")
+	local rank1, rank8, rank2 = false, false, false
+	for _, dr in pd:getLegalDrops("w") do
+		if dr.to.rank == 1 then rank1 = true end
+		if dr.to.rank == 8 then rank8 = true end
+		if dr.to.rank == 2 then rank2 = true end
+	end
+	check("bughouse: no pawn drop on rank 1", not rank1)
+	check("bughouse: no pawn drop on rank 8", not rank8)
+	check("bughouse: pawn may be dropped on rank 2", rank2)
+	pd:makeDrop({ drop = "P", to = sq(1, 2) })
+	pd:makeMove({ from = sq(5, 8), to = sq(5, 7) })
+	check("bughouse: a pawn dropped on rank 2 can advance two squares", hasMove(pd:getLegalMoves("w"), 1, 2, 1, 4))
+
+	-- Checkmate stands only if the defender has no blocking drop
+	local function backRankMate()
+		local m = ChessRules.new("Bughouse")
+		-- White rook delivers check along the 8th rank; black king boxed in by own pawns
+		m:setPosition({
+			bpc("w", "K", 1, 1), bpc("b", "K", 7, 8),
+			bpc("b", "P", 6, 7), bpc("b", "P", 7, 7), bpc("b", "P", 8, 7),
+			bpc("w", "R", 1, 7),
+		}, "w")
+		m:makeMove({ from = sq(1, 7), to = sq(1, 8) })
+		return m
+	end
+	local m1 = backRankMate()
+	local status = m1:getGameStatus()
+	check("bughouse: back-rank mate with empty reserve is checkmate", status == "checkmate")
+	local m2 = backRankMate()
+	m2:addToPocket("b", "R")
+	check("bughouse: a blocking drop in reserve prevents checkmate", m2:getGameStatus() == "check")
+	local blocks = false
+	for _, dr in m2:getLegalDrops("b") do
+		if dr.drop == "R" and dr.to.rank == 8 and dr.to.file >= 2 and dr.to.file <= 6 then blocks = true end
+	end
+	check("bughouse: the rook can be dropped on the checking line", blocks)
+
+	-- No insufficient-material or fifty-move draws (pieces come back)
+	local kk = ChessRules.new("Bughouse")
+	kk:setPosition({ bpc("w", "K", 1, 1), bpc("b", "K", 8, 8) }, "w")
+	check("bughouse: K vs K is not an automatic draw", kk:getGameStatus() == "ongoing")
+end
+
 print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	warn("CHESS RULES TESTS FAILED")
