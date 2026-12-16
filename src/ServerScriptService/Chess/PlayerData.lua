@@ -5,7 +5,12 @@
 	Stores per player in a DataStore:
 	- Separate Elo ratings for Bullet / Blitz / Rapid (start at 1200)
 	- Games played per category, plus overall wins / losses / draws
-	- The equipped skin name
+	- The equipped piece skin and board name
+- Chess Tokens and which skins / boards the player owns
+
+Paid skins are unlocked permanently by Game Passes: ownership is
+verified with UserOwnsGamePassAsync on join and when a purchase
+prompt finishes. Free items are always owned.
 
 	Elo rules: K = 40 for a player's first 30 games in a category,
 	then K = 20. Only ranked matches call applyMatchResult; casual
@@ -23,6 +28,7 @@
 local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local MarketplaceService = game:GetService("MarketplaceService")
 
 local chessFolder = ReplicatedStorage:WaitForChild("Chess")
 local SkinConfig = require(chessFolder:WaitForChild("SkinConfig"))
@@ -38,6 +44,7 @@ local K_PROVISIONAL = 40
 local K_STANDARD = 20
 local PROVISIONAL_GAMES = 30
 local MIN_RATING = 100
+local STARTING_TOKENS = 100
 
 -- Delay before each retry attempt (4 attempts total).
 local RETRY_DELAYS = { 1, 2, 4 }
@@ -45,8 +52,19 @@ local AUTOSAVE_INTERVAL = 120
 local LEADERBOARD_SIZE = 50
 
 local CATEGORIES = {}
+local PAID_SKINS = {} -- [gamePassId] = { kind = "Skin"/"Board", name = ... }
 for _, category in TimeControls.Categories do
 	table.insert(CATEGORIES, category.Name)
+end
+for name, skin in SkinConfig.Skins do
+	if skin.GamePassId then
+		PAID_SKINS[skin.GamePassId] = { kind = "Skin", name = name }
+	end
+end
+for name, board in SkinConfig.Boards do
+	if board.GamePassId then
+		PAID_SKINS[board.GamePassId] = { kind = "Board", name = name }
+	end
 end
 
 local dataStore
@@ -110,10 +128,25 @@ local function defaultProfile()
 		losses = 0,
 		draws = 0,
 		equippedSkin = SkinConfig.ActiveSkin,
+		equippedBoard = SkinConfig.ActiveBoard,
+		tokens = STARTING_TOKENS,
+		ownedSkins = {},
+		ownedBoards = {},
 	}
 	for _, category in CATEGORIES do
 		profile.ratings[category] = DEFAULT_RATING
 		profile.games[category] = 0
+	end
+	-- Free items are always owned.
+	for name, skin in SkinConfig.Skins do
+		if skin.Price <= 0 then
+			profile.ownedSkins[name] = true
+		end
+	end
+	for name, board in SkinConfig.Boards do
+		if board.Price <= 0 then
+			profile.ownedBoards[name] = true
+		end
 	end
 	return profile
 end
@@ -149,6 +182,26 @@ local function sanitizeProfile(raw)
 	if type(raw.equippedSkin) == "string" and SkinConfig.Skins[raw.equippedSkin] then
 		profile.equippedSkin = raw.equippedSkin
 	end
+	if type(raw.equippedBoard) == "string" and SkinConfig.Boards[raw.equippedBoard] then
+		profile.equippedBoard = raw.equippedBoard
+	end
+	if type(raw.tokens) == "number" and raw.tokens >= 0 then
+		profile.tokens = math.floor(raw.tokens)
+	end
+	if type(raw.ownedSkins) == "table" then
+		for name in raw.ownedSkins do
+			if type(name) == "string" and SkinConfig.Skins[name] then
+				profile.ownedSkins[name] = true
+			end
+		end
+	end
+	if type(raw.ownedBoards) == "table" then
+		for name in raw.ownedBoards do
+			if type(name) == "string" and SkinConfig.Boards[name] then
+				profile.ownedBoards[name] = true
+			end
+		end
+	end
 	return profile
 end
 
@@ -170,6 +223,18 @@ local function syncAttributes(player)
 	player:SetAttribute("ChessLosses", profile.losses)
 	player:SetAttribute("ChessDraws", profile.draws)
 	player:SetAttribute("ChessEquippedSkin", profile.equippedSkin)
+	player:SetAttribute("ChessEquippedBoard", profile.equippedBoard)
+	player:SetAttribute("ChessTokens", profile.tokens)
+	local ownedSkins = {}
+	for name in profile.ownedSkins do
+		table.insert(ownedSkins, name)
+	end
+	player:SetAttribute("ChessOwnedSkins", table.concat(ownedSkins, ","))
+	local ownedBoards = {}
+	for name in profile.ownedBoards do
+		table.insert(ownedBoards, name)
+	end
+	player:SetAttribute("ChessOwnedBoards", table.concat(ownedBoards, ","))
 end
 local function updateLeaderboardEntry(userId, category, rating)
 	local store = getLeaderboardStore(category)
@@ -305,18 +370,103 @@ function PlayerData.getEquippedSkin(player)
 	end
 	return SkinConfig.ActiveSkin
 end
--- Validates the skin name against SkinConfig before saving.
+function PlayerData.getEquippedBoard(player)
+	local profile = profiles[player]
+	if profile and SkinConfig.Boards[profile.equippedBoard] then
+		return profile.equippedBoard
+	end
+	return SkinConfig.ActiveBoard
+end
+function PlayerData.getTokens(player)
+	local profile = profiles[player]
+	return profile and profile.tokens or 0
+end
+function PlayerData.ownsSkin(player, skinName)
+	local profile = profiles[player]
+	return profile ~= nil and profile.ownedSkins[skinName] == true
+end
+function PlayerData.ownsBoard(player, boardName)
+	local profile = profiles[player]
+	return profile ~= nil and profile.ownedBoards[boardName] == true
+end
+-- Awards tokens (clamped at 0) and syncs the attribute.
+function PlayerData.awardTokens(player, amount)
+	local profile = profiles[player]
+	if not profile or type(amount) ~= "number" then
+		return false
+	end
+	profile.tokens = math.max(0, profile.tokens + math.floor(amount))
+	syncAttributes(player)
+	return true
+end
+-- Spends tokens if the player can afford it. Returns success.
+function PlayerData.spendTokens(player, amount)
+	local profile = profiles[player]
+	if not profile or type(amount) ~= "number" then
+		return false
+	end
+	amount = math.floor(amount)
+	if amount < 0 or profile.tokens < amount then
+		return false
+	end
+	profile.tokens -= amount
+	syncAttributes(player)
+	return true
+end
+-- Grants a skin or board permanently (used after Game Pass purchases).
+function PlayerData.grantItem(player, kind, name)
+	local profile = profiles[player]
+	if not profile then
+		return false
+	end
+	if kind == "Skin" and SkinConfig.Skins[name] then
+		profile.ownedSkins[name] = true
+	elseif kind == "Board" and SkinConfig.Boards[name] then
+		profile.ownedBoards[name] = true
+	else
+		return false
+	end
+	syncAttributes(player)
+	task.spawn(saveProfile, player)
+	return true
+end
+-- Checks and grants any items the player already owns via Game Passes.
+function PlayerData.checkGamePassOwnership(player)
+	for gamePassId, item in PAID_SKINS do
+		local ok, owns = pcall(MarketplaceService.UserOwnsGamePassAsync, MarketplaceService, player.UserId, gamePassId)
+		if ok and owns then
+			PlayerData.grantItem(player, item.kind, item.name)
+		end
+	end
+end
+-- Validates the skin name and ownership before saving.
 function PlayerData.setEquippedSkin(player, skinName)
 	if type(skinName) ~= "string" or not SkinConfig.Skins[skinName] then
 		return false
 	end
 	local profile = profiles[player]
-	if not profile then
+	if not profile or not profile.ownedSkins[skinName] then
 		return false
 	end
 	profile.equippedSkin = skinName
 	if player.Parent then
 		player:SetAttribute("ChessEquippedSkin", skinName)
+	end
+	task.spawn(saveProfile, player)
+	return true
+end
+-- Validates the board name and ownership before saving.
+function PlayerData.setEquippedBoard(player, boardName)
+	if type(boardName) ~= "string" or not SkinConfig.Boards[boardName] then
+		return false
+	end
+	local profile = profiles[player]
+	if not profile or not profile.ownedBoards[boardName] then
+		return false
+	end
+	profile.equippedBoard = boardName
+	if player.Parent then
+		player:SetAttribute("ChessEquippedBoard", boardName)
 	end
 	task.spawn(saveProfile, player)
 	return true
@@ -365,6 +515,17 @@ end
 
 local function onPlayerAdded(player)
 	task.spawn(loadProfile, player)
+	-- Grant items the player already owns through Game Passes.
+	task.spawn(function()
+		-- Wait until the profile exists so grants are not lost.
+		local deadline = os.clock() + 30
+		while profiles[player] == nil and player.Parent and os.clock() < deadline do
+			task.wait(1)
+		end
+		if player.Parent and profiles[player] then
+			PlayerData.checkGamePassOwnership(player)
+		end
+	end)
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
@@ -377,6 +538,18 @@ Players.PlayerRemoving:Connect(function(player)
 	profiles[player] = nil
 	loadFailed[player] = nil
 	activeCategory[player] = nil
+end)
+
+-- Game Pass purchase prompts: grant the item as soon as the purchase
+-- completes so the player can equip it without rejoining.
+MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, gamePassId, wasPurchased)
+	if not wasPurchased then
+		return
+	end
+	local item = PAID_SKINS[gamePassId]
+	if item then
+		PlayerData.grantItem(player, item.kind, item.name)
+	end
 end)
 
 game:BindToClose(function()

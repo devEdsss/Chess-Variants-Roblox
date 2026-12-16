@@ -21,9 +21,11 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local MarketplaceService = game:GetService("MarketplaceService")
 
 local chessFolder = ReplicatedStorage:WaitForChild("Chess")
 local TimeControls = require(chessFolder:WaitForChild("TimeControls"))
+local SkinConfig = require(chessFolder:WaitForChild("SkinConfig"))
 local ChessRules = require(script.Parent:WaitForChild("ChessRules"))
 local PlayerData = require(script.Parent:WaitForChild("PlayerData"))
 
@@ -39,6 +41,9 @@ local cancelSearchEvent = remotes:WaitForChild("CancelSearch")
 local leaveMatchEvent = remotes:WaitForChild("LeaveMatch")
 local getLeaderboardEvent = remotes:WaitForChild("GetLeaderboard")
 local setSkinEvent = remotes:WaitForChild("SetSkin")
+local setBoardEvent = remotes:WaitForChild("SetBoard")
+local buyItemEvent = remotes:WaitForChild("BuyItem")
+local promptPurchaseEvent = remotes:WaitForChild("PromptPurchase")
 
 local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 
@@ -150,6 +155,21 @@ function Match:endGame(status, statusDetail, winnerColor)
 	self.status = status
 	self.statusDetail = statusDetail
 	self.drawOfferBy = nil
+	-- Chess Token rewards for completing a match (ranked and casual).
+	local economy = SkinConfig.Economy
+	if self.white then
+		PlayerData.awardTokens(self.white, economy.MatchReward)
+	end
+	if self.black then
+		PlayerData.awardTokens(self.black, economy.MatchReward)
+	end
+	if winnerColor then
+		local winner = self:playerOf(winnerColor)
+		if winner then
+			PlayerData.awardTokens(winner, economy.WinBonus + (self.ranked and economy.RankedWinBonus or 0))
+		end
+	end
+
 	applyElo(self, winnerColor)
 	self:broadcastState()
 end
@@ -172,6 +192,13 @@ function Match:buildState(forPlayer)
 	local history = self.rules.moveHistory
 	local lastMove = history[#history]
 	local opponent = yourColor == "w" and self.black or self.white
+	-- The opponent's equipped piece skin travels with the state so each
+	-- player renders the other side with that skin. Boards never travel:
+	-- a board skin is only ever visible to its owner.
+	local opponentSkin = nil
+	if opponent then
+		opponentSkin = PlayerData.getEquippedSkin(opponent)
+	end
 	return {
 		board = serializeBoard(self.rules),
 		turn = self.rules.turn,
@@ -194,6 +221,7 @@ function Match:buildState(forPlayer)
 		},
 		drawOfferBy = self.drawOfferBy,
 		opponentName = opponent and opponent.Name or "",
+		opponentSkin = opponentSkin,
 	}
 end
 
@@ -604,6 +632,71 @@ end)
 -- Equip a skin (validated against SkinConfig inside PlayerData).
 setSkinEvent.OnServerEvent:Connect(function(player, skinName)
 	PlayerData.setEquippedSkin(player, skinName)
+end)
+
+-- Equip a board (validated and ownership-checked inside PlayerData).
+setBoardEvent.OnServerEvent:Connect(function(player, boardName)
+	PlayerData.setEquippedBoard(player, boardName)
+end)
+
+-- Looks up a shop item's config by kind ("Skin" or "Board").
+local function findItemConfig(kind, name)
+	local list = kind == "Skin" and SkinConfig.Skins or kind == "Board" and SkinConfig.Boards or nil
+	if not list then
+		return nil
+	end
+	return list[name]
+end
+
+-- Buy an item with Chess Tokens. The server validates the price and
+-- the player's balance; the reply is (ok, message).
+buyItemEvent.OnServerEvent:Connect(function(player, kind, name)
+	if type(kind) ~= "string" or type(name) ~= "string" then
+		return
+	end
+	local config = findItemConfig(kind, name)
+	if not config then
+		return
+	end
+	local owned = kind == "Skin" and PlayerData.ownsSkin(player, name)
+		or PlayerData.ownsBoard(player, name)
+	if owned then
+		buyItemEvent:FireClient(player, false, "You already own this.")
+		return
+	end
+	if config.Price <= 0 then
+		-- Free items are granted directly.
+		PlayerData.grantItem(player, kind, name)
+		buyItemEvent:FireClient(player, true, "Unlocked!")
+		return
+	end
+	if config.GamePassId then
+		-- Paid items are unlocked with a Game Pass, not tokens.
+		buyItemEvent:FireClient(player, false, "This item is unlocked with a Game Pass.")
+		return
+	end
+	if PlayerData.spendTokens(player, config.Price) then
+		PlayerData.grantItem(player, kind, name)
+		buyItemEvent:FireClient(player, true, "Purchased!")
+	else
+		buyItemEvent:FireClient(player, false, "Not enough Chess Tokens.")
+	end
+end)
+
+-- Prompt the Game Pass purchase flow for a paid item.
+promptPurchaseEvent.OnServerEvent:Connect(function(player, kind, name)
+	if type(kind) ~= "string" or type(name) ~= "string" then
+		return
+	end
+	local config = findItemConfig(kind, name)
+	if not config or not config.GamePassId then
+		return
+	end
+	local owned = kind == "Skin" and PlayerData.ownsSkin(player, name)
+		or PlayerData.ownsBoard(player, name)
+	if not owned then
+		MarketplaceService:PromptGamePassPurchase(player, config.GamePassId)
+	end
 end)
 
 ----------------------------------------------------------------

@@ -43,8 +43,15 @@ SkinConfig.Fallback = {
 
 
 
+-- Piece-set skins.
+-- Price = cost in Chess Tokens (0 = free).
+-- GamePassId = Game Pass that permanently unlocks the skin (nil = no pass needed).
+--   Replace the placeholder IDs below with your real Game Pass IDs from the
+--   Creator Dashboard (Monetization -> Game Passes).
 SkinConfig.Skins = {
 	Default = {
+		Price = 0,
+		GamePassId = nil,
 		SpriteSheet = nil, -- set this only for animated sprite-sheet pieces
 		Pieces = {
 			-- Put "rbxassetid://..." image ids here; "" shows a text glyph instead
@@ -66,9 +73,96 @@ SkinConfig.Skins = {
 			},
 		},
 	},
+	Wood = {
+		Price = 0,
+		GamePassId = nil,
+		SpriteSheet = nil,
+		Pieces = {
+			White = {
+				K = "", Q = "", R = "", B = "", N = "", P = "",
+			},
+			Black = {
+				K = "", Q = "", R = "", B = "", N = "", P = "",
+			},
+		},
+	},
+	Neon = {
+		Price = 750,
+		GamePassId = nil, -- bought with Chess Tokens
+		SpriteSheet = nil,
+		Pieces = {
+			White = {
+				K = "", Q = "", R = "", B = "", N = "", P = "",
+			},
+			Black = {
+				K = "", Q = "", R = "", B = "", N = "", P = "",
+			},
+		},
+	},
+	Golden = {
+		Price = 1500,
+		GamePassId = 100000001, -- TODO: replace with real Game Pass ID
+		SpriteSheet = nil,
+		Pieces = {
+			White = {
+				K = "", Q = "", R = "", B = "", N = "", P = "",
+			},
+			Black = {
+				K = "", Q = "", R = "", B = "", N = "", P = "",
+			},
+		},
+	},
+}
+
+-- Board skins: what the squares/border look like.
+-- Boards are only visible to their owner; opponents never see them.
+SkinConfig.Boards = {
+	Classic = {
+		Price = 0,
+		GamePassId = nil,
+		LightSquare = Color3.fromRGB(238, 238, 210),
+		DarkSquare = Color3.fromRGB(118, 150, 86),
+		BorderColor = Color3.fromRGB(30, 30, 36),
+	},
+	Marble = {
+		Price = 0,
+		GamePassId = nil,
+		LightSquare = Color3.fromRGB(245, 245, 245),
+		DarkSquare = Color3.fromRGB(160, 160, 170),
+		BorderColor = Color3.fromRGB(60, 60, 70),
+	},
+	Midnight = {
+		Price = 400,
+		GamePassId = nil, -- bought with Chess Tokens
+		LightSquare = Color3.fromRGB(70, 80, 110),
+		DarkSquare = Color3.fromRGB(30, 35, 55),
+		BorderColor = Color3.fromRGB(15, 15, 25),
+	},
+	Emerald = {
+		Price = 900,
+		GamePassId = 100000003, -- TODO: replace with real Game Pass ID
+		LightSquare = Color3.fromRGB(210, 245, 220),
+		DarkSquare = Color3.fromRGB(40, 120, 80),
+		BorderColor = Color3.fromRGB(20, 60, 40),
+	},
+}
+
+-- Chess Token economy
+SkinConfig.Economy = {
+	TokenName = "Chess Tokens",
+	MatchReward = 25, -- tokens earned per completed match
+	WinBonus = 25, -- extra tokens for a win
+	RankedWinBonus = 15, -- extra tokens for a ranked win
+}
+
+-- Shop entry points (what the shop tab offers, in display order)
+SkinConfig.Shop = {
+	PieceSkins = { "Default", "Wood", "Neon", "Golden" },
+	Boards = { "Classic", "Marble", "Midnight", "Emerald" },
 }
 
 
 SkinConfig.ActiveSkin = "Default"
+SkinConfig.ActiveBoard = "Classic"
 
 return SkinConfig

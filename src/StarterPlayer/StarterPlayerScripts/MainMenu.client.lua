@@ -33,6 +33,10 @@ local remotes = chessFolder:WaitForChild("Remotes")
 local gameStateEvent = remotes:WaitForChild("GameState")
 local findGameEvent = remotes:WaitForChild("FindGame")
 local cancelSearchEvent = remotes:WaitForChild("CancelSearch")
+local setSkinEvent = remotes:WaitForChild("SetSkin")
+local setBoardEvent = remotes:WaitForChild("SetBoard")
+local buyItemEvent = remotes:WaitForChild("BuyItem")
+local promptPurchaseEvent = remotes:WaitForChild("PromptPurchase")
 
 local palette = SkinConfig.Palette
 local lockedColor = palette.Locked or Color3.fromRGB(217, 180, 91)
@@ -193,6 +197,18 @@ topBar.BorderSizePixel = 0
 topBar.ZIndex = 2
 topBar.Parent = root
 
+-- Thin separator line so the top bar reads as its own section
+local topBarLine = Instance.new("Frame")
+topBarLine.Name = "Separator"
+topBarLine.AnchorPoint = Vector2.new(0, 1)
+topBarLine.Position = UDim2.new(0, 0, 1, 0)
+topBarLine.Size = UDim2.new(1, 0, 0, 1)
+topBarLine.BackgroundColor3 = palette.Accent
+topBarLine.BackgroundTransparency = 0.8
+topBarLine.BorderSizePixel = 0
+topBarLine.ZIndex = 2
+topBarLine.Parent = topBar
+
 local logo = Instance.new("TextLabel")
 logo.Name = "Logo"
 logo.AnchorPoint = Vector2.new(0, 0.5)
@@ -225,13 +241,14 @@ navPill.Name = "Nav"
 navPill.AnchorPoint = Vector2.new(0.5, 0.5)
 navPill.Position = UDim2.new(0.5, 0, 0.5, 0)
 navPill.Size = UDim2.new(0, 720, 0, 40)
-navPill.BackgroundColor3 = palette.Panel
+navPill.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
 navPill.BorderSizePixel = 0
 navPill.ScrollBarThickness = 0
 navPill.ScrollingDirection = Enum.ScrollingDirection.X
 navPill.AutomaticCanvasSize = Enum.AutomaticSize.X
 navPill.CanvasSize = UDim2.new()
 round(navPill, 12)
+stroke(navPill, palette.Accent, 1, 0.8)
 local navCap = Instance.new("UISizeConstraint")
 navCap.MaxSize = Vector2.new(720, 40)
 navCap.Parent = navPill
@@ -243,18 +260,29 @@ navPad.Parent = navPill
 local navList = hlist(navPill, 4)
 navList.VerticalAlignment = Enum.VerticalAlignment.Center
 
+-- Shop page (built at the bottom of this script)
+local openShop, closeShop
+
 for order, name in NAV_TABS do
 	local b = makeButton(navPill, "Nav_" .. name, name, 13, Enum.Font.GothamMedium)
 	b.Size = UDim2.fromOffset(0, 30)
 	b.AutomaticSize = Enum.AutomaticSize.X
 	b.LayoutOrder = order
 	b.BackgroundTransparency = if name == "Play" then 0 else 1
-	b.BackgroundColor3 = palette.Background
-	b.TextColor3 = if name == "Play" then palette.Text else palette.Accent
+	b.BackgroundColor3 = palette.Accent
+	b.TextColor3 = if name == "Play" then palette.Background else palette.Text
 	round(b, 9)
 	pad(b, 0).PaddingLeft = UDim.new(0, 13)
 	b.UIPadding.PaddingRight = UDim.new(0, 13)
-	if name ~= "Play" then
+	if name == "Play" then
+		b.Activated:Connect(function()
+			closeShop()
+		end)
+	elseif name == "Shop" then
+		b.Activated:Connect(function()
+			openShop()
+		end)
+	else
 		b.Activated:Connect(function()
 			showToast(name .. " is coming soon")
 		end)
@@ -318,6 +346,359 @@ rightPanel.Parent = body
 
 -- Narrow screens: only the left panel is shown
 local function applyLayout()
+
+----------------------------------------------------------------
+-- Shop page: piece sets and boards with previews, Buy / Equip
+----------------------------------------------------------------
+
+local function splitList(str)
+	local out = {}
+	if type(str) == "string" and str ~= "" then
+		for part in string.gmatch(str, "[^,]+") do
+			out[part] = true
+		end
+	end
+	return out
+end
+
+local shopPage = Instance.new("Frame")
+shopPage.Name = "ShopPage"
+shopPage.Position = UDim2.new(0, 0, 0, 56)
+shopPage.Size = UDim2.new(1, 0, 1, -56)
+shopPage.BackgroundColor3 = palette.Background
+shopPage.BorderSizePixel = 0
+shopPage.Visible = false
+shopPage.ZIndex = 3
+shopPage.Parent = root
+
+local shopHeader = Instance.new("Frame")
+shopHeader.Name = "Header"
+shopHeader.Size = UDim2.new(1, 0, 0, 54)
+shopHeader.BackgroundColor3 = palette.Background
+shopHeader.BorderSizePixel = 0
+shopHeader.ZIndex = 4
+shopHeader.Parent = shopPage
+
+local shopTitle = Instance.new("TextLabel")
+shopTitle.Name = "Title"
+shopTitle.Position = UDim2.new(0, 16, 0.5, 0)
+shopTitle.AnchorPoint = Vector2.new(0, 0.5)
+shopTitle.Size = UDim2.fromOffset(200, 30)
+shopTitle.BackgroundTransparency = 1
+shopTitle.Font = Enum.Font.GothamBlack
+shopTitle.TextSize = 22
+shopTitle.TextXAlignment = Enum.TextXAlignment.Left
+shopTitle.TextColor3 = palette.Text
+shopTitle.Text = "Shop"
+shopTitle.Parent = shopHeader
+
+local tokenLabel = Instance.new("TextLabel")
+tokenLabel.Name = "Tokens"
+tokenLabel.AnchorPoint = Vector2.new(1, 0.5)
+tokenLabel.Position = UDim2.new(1, -16, 0.5, 0)
+tokenLabel.Size = UDim2.fromOffset(180, 32)
+tokenLabel.BackgroundColor3 = palette.Panel
+tokenLabel.Font = Enum.Font.GothamBold
+tokenLabel.TextSize = 15
+tokenLabel.TextColor3 = palette.Accent
+round(tokenLabel, 10)
+stroke(tokenLabel, palette.Accent, 1, 0.5)
+tokenLabel.Parent = shopHeader
+
+local shopScroll = Instance.new("ScrollingFrame")
+shopScroll.Name = "Scroll"
+shopScroll.Position = UDim2.new(0, 0, 0, 54)
+shopScroll.Size = UDim2.new(1, 0, 1, -54)
+shopScroll.BackgroundTransparency = 1
+shopScroll.BorderSizePixel = 0
+shopScroll.ScrollBarThickness = 4
+shopScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+shopScroll.CanvasSize = UDim2.new()
+shopScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+shopScroll.ZIndex = 3
+shopScroll.Parent = shopPage
+pad(shopScroll, 14)
+vlist(shopScroll, 18)
+
+local shopCards = {}
+
+local PIECE_GLYPHS = { K = "\u{2654}", Q = "\u{2655}", R = "\u{2656}", B = "\u{2657}", N = "\u{2658}", P = "\u{2659}" }
+
+local function makeSectionLabel(parent, text)
+	local l = Instance.new("TextLabel")
+	l.Name = "Section"
+	l.Size = UDim2.new(1, 0, 0, 24)
+	l.BackgroundTransparency = 1
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 16
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextColor3 = palette.Text
+	l.Text = text
+	l.Parent = parent
+	return l
+end
+
+local function makeCardRow(parent)
+	local row = Instance.new("Frame")
+	row.Name = "Row"
+	row.Size = UDim2.new(1, 0, 0, 268)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+	local l = hlist(row, 12)
+	l.VerticalAlignment = Enum.VerticalAlignment.Top
+	return row
+end
+
+-- Builds a piece-set preview: up to four piece images (or glyphs).
+local function buildPiecePreview(parent, config)
+	local preview = Instance.new("Frame")
+	preview.Name = "Preview"
+	preview.Size = UDim2.new(1, 0, 0, 120)
+	preview.BackgroundColor3 = palette.Panel
+	preview.BorderSizePixel = 0
+	preview.ZIndex = 4
+	round(preview, 10)
+	preview.Parent = parent
+	local l = hlist(preview, 6)
+	l.VerticalAlignment = Enum.VerticalAlignment.Center
+	l.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	local fb = SkinConfig.Fallback
+	for _, ptype in { "K", "Q", "N", "P" } do
+		local image = config.Pieces.White[ptype]
+		local holder = Instance.new("Frame")
+		holder.Name = ptype
+		holder.Size = UDim2.fromOffset(34, 100)
+		holder.BackgroundTransparency = 1
+		holder.ZIndex = 5
+		holder.Parent = preview
+		if image and image ~= "" then
+			local img = Instance.new("ImageLabel")
+			img.Size = UDim2.fromScale(1, 1)
+			img.BackgroundTransparency = 1
+			img.Image = image
+			img.ScaleType = Enum.ScaleType.Fit
+			img.ZIndex = 6
+			img.Parent = holder
+		else
+			local g = Instance.new("TextLabel")
+			g.Size = UDim2.fromScale(1, 1)
+			g.BackgroundTransparency = 1
+			g.Font = Enum.Font.GothamBold
+			g.TextScaled = true
+			g.TextColor3 = fb.WhitePieceColor
+			g.TextStrokeColor3 = fb.WhitePieceStroke
+			g.TextStrokeTransparency = 0.6
+			g.Text = PIECE_GLYPHS[ptype] or ""
+			g.ZIndex = 6
+			g.Parent = holder
+		end
+	end
+	return preview
+end
+
+-- Builds a board preview: a small 8x8 checkerboard.
+local function buildBoardPreview(parent, config)
+	local preview = Instance.new("Frame")
+	preview.Name = "Preview"
+	preview.Size = UDim2.new(1, 0, 0, 120)
+	preview.BackgroundColor3 = config.BorderColor
+	preview.BorderSizePixel = 0
+	preview.ZIndex = 4
+	round(preview, 10)
+	preview.Parent = parent
+	local holder = Instance.new("Frame")
+	holder.Name = "Grid"
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.fromScale(0.5, 0.5)
+	holder.Size = UDim2.fromOffset(96, 96)
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 5
+	holder.Parent = preview
+	for rank = 1, 8 do
+		for file = 1, 8 do
+			local isLight = (file + rank) % 2 == 1
+			local cell = Instance.new("Frame")
+			cell.Name = "_" .. file .. rank
+			cell.Position = UDim2.fromOffset((file - 1) * 12, (8 - rank) * 12)
+			cell.Size = UDim2.fromOffset(12, 12)
+			cell.BorderSizePixel = 0
+			cell.BackgroundColor3 = if isLight then config.LightSquare else config.DarkSquare
+			cell.ZIndex = 6
+			cell.Parent = holder
+		end
+	end
+	return preview
+end
+
+local function priceText(config)
+	if config.Price <= 0 then
+		return "Free"
+	elseif config.GamePassId then
+		return "Game Pass"
+	else
+		return tostring(config.Price) .. " Tokens"
+	end
+end
+
+-- Creates one shop card and registers it for refreshes.
+local function makeShopCard(parent, kind, name, config)
+	local card = Instance.new("Frame")
+	card.Name = "Card_" .. kind .. "_" .. name
+	card.Size = UDim2.fromOffset(180, 262)
+	card.BackgroundColor3 = palette.Panel
+	card.BorderSizePixel = 0
+	card.ZIndex = 4
+	round(card, 12)
+	stroke(card, palette.Accent, 1, 0.8)
+	card.Parent = parent
+	pad(card, 8)
+	local l = vlist(card, 6)
+
+	if kind == "Skin" then
+		buildPiecePreview(card, config)
+	else
+		buildBoardPreview(card, config)
+	end
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.Size = UDim2.new(1, 0, 0, 20)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 15
+	nameLabel.TextColor3 = palette.Text
+	nameLabel.Text = name
+	nameLabel.ZIndex = 5
+	nameLabel.Parent = card
+
+	local priceLabel = Instance.new("TextLabel")
+	priceLabel.Name = "Price"
+	priceLabel.Size = UDim2.new(1, 0, 0, 16)
+	priceLabel.BackgroundTransparency = 1
+	priceLabel.Font = Enum.Font.GothamMedium
+	priceLabel.TextSize = 13
+	priceLabel.TextColor3 = palette.Accent
+	priceLabel.Text = priceText(config)
+	priceLabel.ZIndex = 5
+	priceLabel.Parent = card
+
+	local action = makeButton(card, "Action", "", 14, Enum.Font.GothamBold)
+	action.Size = UDim2.new(1, 0, 0, 38)
+	action.BackgroundColor3 = palette.Background
+	action.TextColor3 = palette.Text
+	action.ZIndex = 5
+	round(action, 10)
+	action.LayoutOrder = 10
+
+	local entry = {
+		kind = kind,
+		name = name,
+		config = config,
+		button = action,
+	}
+	table.insert(shopCards, entry)
+
+	action.Activated:Connect(function()
+		local ownedSkins = splitList(player:GetAttribute("ChessOwnedSkins"))
+		local ownedBoards = splitList(player:GetAttribute("ChessOwnedBoards"))
+		local owned = kind == "Skin" and ownedSkins[name] or ownedBoards[name]
+		if owned then
+			if kind == "Skin" then
+				setSkinEvent:FireServer(name)
+			else
+				setBoardEvent:FireServer(name)
+			end
+		elseif config.GamePassId then
+			promptPurchaseEvent:FireServer(kind, name)
+		else
+			buyItemEvent:FireServer(kind, name)
+		end
+	end)
+	return card
+end
+
+-- Refreshes every card's action button from the player's attributes.
+local function refreshShop()
+	local tokens = player:GetAttribute("ChessTokens") or 0
+	tokenLabel.Text = "\u{25C9} " .. tostring(tokens) .. " Chess Tokens"
+	local ownedSkins = splitList(player:GetAttribute("ChessOwnedSkins"))
+	local ownedBoards = splitList(player:GetAttribute("ChessOwnedBoards"))
+	local equippedSkin = player:GetAttribute("ChessEquippedSkin")
+	local equippedBoard = player:GetAttribute("ChessEquippedBoard")
+	for _, entry in shopCards do
+		local owned = entry.kind == "Skin" and ownedSkins[entry.name] or ownedBoards[entry.name]
+		local equipped = entry.kind == "Skin"
+			and equippedSkin == entry.name
+			or equippedBoard == entry.name
+		if equipped then
+			entry.button.Text = "Equipped"
+			entry.button.BackgroundColor3 = palette.Accent
+			entry.button.TextColor3 = palette.Background
+		elseif owned then
+			entry.button.Text = "Equip"
+			entry.button.BackgroundColor3 = palette.Background
+			entry.button.TextColor3 = palette.Text
+		elseif entry.config.GamePassId then
+			entry.button.Text = "Buy Game Pass"
+			entry.button.BackgroundColor3 = lockedColor
+			entry.button.TextColor3 = palette.Background
+		elseif entry.config.Price > 0 then
+			entry.button.Text = "Buy \u{2022} " .. tostring(entry.config.Price)
+			entry.button.BackgroundColor3 = palette.Background
+			entry.button.TextColor3 = palette.Text
+		else
+			entry.button.Text = "Unlock"
+			entry.button.BackgroundColor3 = palette.Background
+			entry.button.TextColor3 = palette.Text
+		end
+	end
+end
+
+-- Build the sections from SkinConfig.Shop.
+makeSectionLabel(shopScroll, "Piece Sets")
+local skinRow = makeCardRow(shopScroll)
+for _, name in SkinConfig.Shop.PieceSkins do
+	local config = SkinConfig.Skins[name]
+	if config then
+		makeShopCard(skinRow, "Skin", name, config)
+	end
+end
+makeSectionLabel(shopScroll, "Boards")
+local boardRow = makeCardRow(shopScroll)
+for _, name in SkinConfig.Shop.Boards do
+	local config = SkinConfig.Boards[name]
+	if config then
+		makeShopCard(boardRow, "Board", name, config)
+	end
+end
+
+openShop = function()
+	shopPage.Visible = true
+	body.Visible = false
+	refreshShop()
+end
+closeShop = function()
+	shopPage.Visible = false
+	body.Visible = true
+end
+
+-- Purchase replies: toast the result and refresh.
+buyItemEvent.OnClientEvent:Connect(function(ok, message)
+	if type(message) == "string" then
+		showToast(message)
+	end
+	refreshShop()
+end)
+
+-- Keep the shop in sync with server-side attribute updates.
+for _, attr in { "ChessTokens", "ChessOwnedSkins", "ChessOwnedBoards", "ChessEquippedSkin", "ChessEquippedBoard" } do
+	player:GetAttributeChangedSignal(attr):Connect(function()
+		if shopPage.Visible then
+			refreshShop()
+		end
+	end)
+end
+refreshShop()
 	local w = root.AbsoluteSize.X
 	local wide = w >= 900
 	boardArea.Visible = wide

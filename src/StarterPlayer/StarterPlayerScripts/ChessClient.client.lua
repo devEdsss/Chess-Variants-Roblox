@@ -47,18 +47,44 @@ local gameStateEvent = remotes and remotes:WaitForChild("GameState", 5)
 
 -- Resolve the active skin (the player's equipped skin, falling
 -- back to the configured default, then the first defined skin)
-local skinName = player:GetAttribute("ChessEquippedSkin") or SkinConfig.ActiveSkin
-local skin = SkinConfig.Skins[skinName]
-if not skin then
-	skinName, skin = next(SkinConfig.Skins)
+local function resolveSkin(preferredName)
+	local name = preferredName or SkinConfig.ActiveSkin
+	local s = SkinConfig.Skins[name]
+	if not s then
+		name, s = next(SkinConfig.Skins)
+	end
+	return name, s
 end
+local skinName, skin = resolveSkin(player:GetAttribute("ChessEquippedSkin"))
 assert(skin, "SkinConfig defines no skins")
+
+-- Per-side skins: my pieces use my equipped skin, the opponent's
+-- pieces use the skin the server reports in the match state.
+local mySkin = skin
+local oppSkin = skin
+
 local sheet = skin.SpriteSheet
 local frameW = sheet and sheet.SheetSize.X / sheet.Columns or 0
 local frameH = sheet and sheet.SheetSize.Y / sheet.Rows or 0
 
 local palette = SkinConfig.Palette
-local boardCfg = SkinConfig.Board
+
+-- Board skin: only the local player's equipped board is rendered
+-- (board skins are never sent to opponents).
+local boardSkin = SkinConfig.Boards[player:GetAttribute("ChessEquippedBoard")]
+if not boardSkin then
+	boardSkin = SkinConfig.Boards[SkinConfig.ActiveBoard] or select(2, next(SkinConfig.Boards))
+end
+-- Mutable config: highlight styles and border size come from the base
+-- config; square / border colours come from the equipped board skin.
+local boardCfg = {
+	BorderSize = SkinConfig.Board.BorderSize,
+	BorderColor = boardSkin.BorderColor,
+	LightSquare = boardSkin.LightSquare,
+	DarkSquare = boardSkin.DarkSquare,
+	CoordinateColor = SkinConfig.Board.CoordinateColor,
+	Highlights = SkinConfig.Board.Highlights,
+}
 local hl = boardCfg.Highlights
 local lockedColor = palette.Locked or Color3.fromRGB(217, 180, 91)
 local raised = palette.Panel:Lerp(Color3.new(1, 1, 1), 0.07)
@@ -115,6 +141,7 @@ local renderPieces
 local renderHighlights
 local rebuildMoveList
 local refreshMoveButtons
+local applyBoardSkin
 
 local function boardIndex(file, rank)
 	return (rank - 1) * 8 + file
@@ -1054,6 +1081,28 @@ local function updateCoordinateLabels()
 	end
 end
 
+-- Re-applies board colours when the equipped board changes (the
+-- board skin is local-only, so no server round trip is needed).
+applyBoardSkin = function()
+	local s = SkinConfig.Boards[player:GetAttribute("ChessEquippedBoard")]
+	if not s then
+		return
+	end
+	boardSkin = s
+	boardCfg.BorderColor = s.BorderColor
+	boardCfg.LightSquare = s.LightSquare
+	boardCfg.DarkSquare = s.DarkSquare
+	board.BackgroundColor3 = s.BorderColor
+	for _, sq in squareByIndex do
+		local isLight = (sq.file + sq.rank) % 2 == 1
+		sq.frame.BackgroundColor3 = if isLight then s.LightSquare else s.DarkSquare
+	end
+	updateCoordinateLabels()
+end
+player:GetAttributeChangedSignal("ChessEquippedBoard"):Connect(function()
+	applyBoardSkin()
+end)
+
 layout = function()
 	local cam = workspace.CurrentCamera
 	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
@@ -1892,7 +1941,11 @@ end)
 ----------------------------------------------------------------
 
 createPieceLabel = function(color, ptype)
-	local imageSet = skin.Pieces[color == "w" and "White" or "Black"]
+	-- Per-side skins: my colour uses my equipped skin, the opponent's
+	-- colour uses the skin reported by the server.
+	local yourColor = state and state.yourColor or "w"
+	local useSkin = color == yourColor and mySkin or oppSkin
+	local imageSet = useSkin.Pieces[color == "w" and "White" or "Black"]
 	local image = imageSet and imageSet[ptype] or ""
 	if image ~= "" then
 		local label = Instance.new("ImageLabel")
@@ -2030,6 +2083,12 @@ local function applyState(newState)
 	gui.Enabled = true
 	local prev = state
 	state = newState
+
+	-- Refresh per-side skins for this match (the opponent's skin is
+	-- included in every state push).
+	mySkin = SkinConfig.Skins[player:GetAttribute("ChessEquippedSkin")] or skin
+	oppSkin = SkinConfig.Skins[newState.opponentSkin] or skin
+	applyBoardSkin()
 
 	local newMatch = prev == nil
 		or (prev.phase == "ended" and newState.phase == "playing")
