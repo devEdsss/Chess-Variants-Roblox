@@ -46,10 +46,11 @@ local buyItemEvent = remotes:WaitForChild("BuyItem")
 local promptPurchaseEvent = remotes:WaitForChild("PromptPurchase")
 
 local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
+local DROP_TYPES = { P = true, N = true, B = true, R = true, Q = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true, Atomic = true, Duck = true }
+local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -205,6 +206,8 @@ function Match:buildState(forPlayer)
 		yourColor = yourColor,
 		legalMoves = legalMoves,
 		lastMove = lastMove,
+		pockets = self.mode == "Crazyhouse" and self.rules.pockets or nil,
+		legalDrops = self.phase == "playing" and self.rules:getLegalDrops(self.rules.turn) or {},
 		duck = self.rules.duck,
 		awaitingDuck = self.phase == "playing" and self.rules.awaitingDuck,
 		duckSquares = self.phase == "playing" and self.rules:getDuckSquares() or {},
@@ -263,6 +266,11 @@ function Match:handleRequestMove(player, move)
 	if move.duck ~= nil then
 		-- Second half of a Duck turn
 		if not isValidSquare(move.duck) or not self.rules:placeDuck(move.duck) then
+			return
+		end
+	elseif move.drop ~= nil then
+		-- Crazyhouse: place a reserve piece
+		if not DROP_TYPES[move.drop] or not isValidSquare(move.to) or not self.rules:makeDrop(move) then
 			return
 		end
 	else
@@ -493,7 +501,7 @@ tryPairPlayers = function()
 					end
 				end
 			end
-				if bestIndex then
+			if bestIndex then
 				local second = table.remove(waitingQueue, bestIndex)
 				table.remove(waitingQueue, i)
 				local preset, categoryName = TimeControls.getPreset(first.category, first.presetIndex)

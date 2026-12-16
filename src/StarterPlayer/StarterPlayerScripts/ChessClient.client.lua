@@ -115,6 +115,7 @@ local TOP_H = 56
 local GAP = 16
 local LEFT_W = 340
 local RIGHT_W = 300
+local POCKET_H = 44 -- Crazyhouse reserve row
 local FULL_MIN_W = 1180
 local MEDIUM_MIN_W = 640
 
@@ -127,6 +128,7 @@ local pieceLabels = {} -- [boardIndex] = piece label
 local animatedPieces = {} -- sprite-sheet entries { label, phase }
 local dragging = nil -- { file, rank, label }
 local pendingPromotion = nil -- { from, to } while the picker is open
+local selectedDrop = nil -- Crazyhouse: reserve piece type waiting to be placed
 local history = {} -- { board, lastMove, san, status, turn } (index 1 = start)
 local viewIndex = nil -- nil = live position, otherwise a history index
 local layoutMode = "full" -- "full", "medium" or "portrait"
@@ -498,6 +500,25 @@ for i = 1, 8 do
 		TextColor3 = boardCfg.CoordinateColor,
 		ZIndex = 3,
 	}, board))
+end
+
+-- Crazyhouse reserves: one row above and one below the board
+local pocketUI = { types = { "P", "N", "B", "R", "Q" } }
+for _, key in { "top", "bottom" } do
+	local row = make("Frame", {
+		Name = "Pocket_" .. key,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 2,
+	}, root)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 6),
+	}, row)
+	pocketUI[key] = row
 end
 
 -- Result banner shown over the board when a game has ended
@@ -1126,6 +1147,7 @@ layout = function()
 	end
 
 	local boardSize, boardCx, boardCy
+	local pocketSpace = if state and state.pockets then POCKET_H + 4 else 0
 
 	if layoutMode == "full" then
 		local top = TOP_H
@@ -1144,7 +1166,7 @@ layout = function()
 
 		local areaX = GAP + LEFT_W + GAP
 		local areaW = vp.X - areaX - (GAP + RIGHT_W + GAP)
-		boardSize = fitBoard(math.min(areaW, h))
+		boardSize = fitBoard(math.min(areaW, h - 2 * pocketSpace))
 		boardCx = areaX + areaW / 2
 		boardCy = top + 12 + h / 2
 
@@ -1186,7 +1208,7 @@ layout = function()
 		meStrip.Visible = false
 
 		local areaW = vp.X - GAP - rightW - GAP * 2
-		boardSize = fitBoard(math.min(areaW, h))
+		boardSize = fitBoard(math.min(areaW, h - 2 * pocketSpace))
 		boardCx = GAP + areaW / 2
 		boardCy = top + 12 + h / 2
 
@@ -1228,10 +1250,10 @@ layout = function()
 		rightPanel.Visible = false
 
 		local availW = vp.X - 16
-		local availH = vp.Y - 16 - 2 * (stripH + 6) - (footerH + 6)
+		local availH = vp.Y - 16 - 2 * (stripH + 6) - (footerH + 6) - 2 * pocketSpace
 		boardSize = fitBoard(math.max(math.min(availW, availH), 160))
 
-		local total = stripH + 6 + boardSize + 6 + stripH + 6 + footerH
+		local total = stripH + 6 + boardSize + 2 * pocketSpace + 6 + stripH + 6 + footerH
 		local y0 = math.max(8, (vp.Y - total) / 2)
 		local x0 = (vp.X - boardSize) / 2
 
@@ -1239,15 +1261,15 @@ layout = function()
 		oppStrip.Position = UDim2.fromOffset(x0, y0)
 		oppStrip.Size = UDim2.fromOffset(boardSize, stripH)
 		boardCx = vp.X / 2
-		boardCy = y0 + stripH + 6 + boardSize / 2
+		boardCy = y0 + stripH + 6 + pocketSpace + boardSize / 2
 		meStrip.Visible = true
-		meStrip.Position = UDim2.fromOffset(x0, y0 + stripH + 6 + boardSize + 6)
+		meStrip.Position = UDim2.fromOffset(x0, y0 + stripH + 6 + boardSize + 2 * pocketSpace + 6)
 		meStrip.Size = UDim2.fromOffset(boardSize, stripH)
 
 		footer.Parent = root
 		footer.Visible = true
 		footer.AnchorPoint = Vector2.new(0, 0)
-		footer.Position = UDim2.fromOffset(x0, y0 + stripH + 6 + boardSize + 6 + stripH + 6)
+		footer.Position = UDim2.fromOffset(x0, y0 + stripH + 6 + boardSize + 2 * pocketSpace + 6 + stripH + 6)
 		footer.Size = UDim2.fromOffset(boardSize, footerH)
 
 		infoBlock.Parent = footer
@@ -1268,6 +1290,12 @@ layout = function()
 
 	board.Size = UDim2.fromOffset(boardSize, boardSize)
 	board.Position = UDim2.fromOffset(boardCx, boardCy)
+	for _, row in { pocketUI.top, pocketUI.bottom } do
+		row.Size = UDim2.fromOffset(boardSize, POCKET_H)
+	end
+	local x = boardCx - boardSize / 2
+	pocketUI.top.Position = UDim2.fromOffset(x, boardCy - boardSize / 2 - 4 - POCKET_H)
+	pocketUI.bottom.Position = UDim2.fromOffset(x, boardCy + boardSize / 2 + 4)
 	banner.Position = UDim2.fromOffset(boardCx, boardCy)
 	banner.Size = UDim2.fromOffset(math.clamp(boardSize * 0.8, 220, 420), 56)
 
@@ -1297,6 +1325,10 @@ local function squareName(sq)
 end
 
 local function notate(prevBoard, move, prevLegal, newState)
+	if move.drop then
+		local mark = if newState.status == "checkmate" then "#" elseif newState.status == "check" then "+" else ""
+		return (if move.drop == "P" then "" else move.drop) .. "@" .. squareName(move.to) .. mark
+	end
 	local fromCode = prevBoard[boardIndex(move.from.file, move.from.rank)]
 	if not fromCode or fromCode == "" then
 		return "?"
@@ -1355,7 +1387,7 @@ end
 -- Returns true when the list of moves changed (new move or new game)
 local function updateHistory(prev, new, newMatch)
 	if newMatch or #history == 0 then
-		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck } }
+		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck, pockets = new.pockets } }
 		viewIndex = nil
 		return true
 	end
@@ -1380,6 +1412,7 @@ local function updateHistory(prev, new, newMatch)
 		status = new.status,
 		turn = new.turn,
 		duck = new.duck,
+		pockets = new.pockets,
 	}
 	return true
 end
@@ -1411,6 +1444,7 @@ local function viewPosition(index)
 	end
 	viewIndex = index
 	selected = nil
+	selectedDrop = nil
 	dragging = nil
 	pendingPromotion = nil
 	promoOverlay.Visible = false
@@ -1495,6 +1529,67 @@ local function displayLastMove()
 	return state and state.lastMove
 end
 
+-- Redraws both reserve rows. Your side of the board gets your pieces.
+pocketUI.render = function()
+	local e = viewEntry()
+	local pockets = if e then e.pockets elseif state then state.pockets else nil
+	for _, key in { "top", "bottom" } do
+		local row = pocketUI[key]
+		for _, child in row:GetChildren() do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		row.Visible = pockets ~= nil
+		if not pockets then
+			continue
+		end
+		local color = if key == "bottom" then perspective else (if perspective == "w" then "b" else "w")
+		for order, kind in pocketUI.types do
+			local count = pockets[color][kind]
+			local chosen = selectedDrop == kind and color == state.turn and not viewIndex
+			local button = make("TextButton", {
+				Name = kind,
+				Text = "",
+				LayoutOrder = order,
+				Size = UDim2.fromOffset(POCKET_H, POCKET_H),
+				BackgroundColor3 = if chosen then palette.Accent else palette.Panel,
+				BorderSizePixel = 0,
+				ZIndex = 3,
+			}, row)
+			round(button, 8)
+			local icon = createPieceLabel(color, kind)
+			icon.Size = UDim2.fromScale(0.85, 0.85)
+			icon.Position = UDim2.fromScale(0.07, 0.07)
+			icon.ZIndex = 4
+			if count == 0 then
+				if icon:IsA("ImageLabel") then
+					icon.ImageTransparency = 0.7
+				else
+					icon.TextTransparency = 0.7
+				end
+			end
+			icon.Parent = button
+			local number = textLabel(button, "Count", if count > 0 then tostring(count) else "", 13,
+				Enum.Font.GothamBold, palette.Text, Enum.TextXAlignment.Right)
+			number.Size = UDim2.new(1, -3, 0, 14)
+			number.Position = UDim2.new(0, 0, 1, -15)
+			number.ZIndex = 5
+			button.Activated:Connect(function()
+				local mine = state and state.phase == "playing" and not viewIndex
+					and state.yourColor == state.turn and color == state.turn
+				if not mine or count == 0 or pendingPromotion then
+					return
+				end
+				selectedDrop = if selectedDrop == kind then nil else kind
+				selected = nil
+				renderHighlights()
+				pocketUI.render()
+			end)
+		end
+	end
+end
+
 renderPieces = function(animate)
 	for _, label in pieceLabels do
 		label:Destroy()
@@ -1522,7 +1617,7 @@ renderPieces = function(animate)
 			label.Parent = board
 			pieceLabels[i] = label
 			-- Slide the piece that just moved from its origin square
-			if lm and file == lm.to.file and rank == lm.to.rank then
+			if lm and lm.from and file == lm.to.file and rank == lm.to.rank then
 				local fx, fy = pieceLabelPos(lm.from.file, lm.from.rank)
 				label.Position = UDim2.fromOffset(fx, fy)
 				TweenService:Create(
@@ -1543,6 +1638,7 @@ renderPieces = function(animate)
 		label.Parent = board
 		pieceLabels.duck = label -- cleared with the pieces on the next render
 	end
+	pocketUI.render()
 end
 
 renderHighlights = function()
@@ -1559,7 +1655,7 @@ renderHighlights = function()
 	local b = displayBoard()
 	local lm = displayLastMove()
 	if lm then
-		local fromSq = squareByIndex[boardIndex(lm.from.file, lm.from.rank)]
+		local fromSq = lm.from and squareByIndex[boardIndex(lm.from.file, lm.from.rank)]
 		local toSq = squareByIndex[boardIndex(lm.to.file, lm.to.rank)]
 		if fromSq then
 			fromSq.lastTint.Visible = true
@@ -1585,6 +1681,13 @@ renderHighlights = function()
 		-- Show where the duck can go
 		for _, s in state.duckSquares do
 			squareByIndex[boardIndex(s.file, s.rank)].moveDot.Visible = true
+		end
+	end
+	if selectedDrop and not viewIndex then
+		for _, d in state.legalDrops do
+			if d.drop == selectedDrop then
+				squareByIndex[boardIndex(d.to.file, d.to.rank)].moveDot.Visible = true
+			end
 		end
 	end
 	if selected and not viewIndex then
@@ -1843,6 +1946,23 @@ local function handleSquareActivated(file, rank)
 	end
 	local code = state.board[boardIndex(file, rank)]
 	local pieceColor = if code ~= "" then string.sub(code, 1, 1) else nil
+
+	-- Crazyhouse: place the chosen reserve piece
+	if selectedDrop then
+		if code == "" then
+			for _, d in state.legalDrops do
+				if d.drop == selectedDrop and d.to.file == file and d.to.rank == rank then
+					selectedDrop = nil
+					sendMove({ drop = d.drop, to = d.to })
+					pocketUI.render()
+					return
+				end
+			end
+		end
+		selectedDrop = nil
+		pocketUI.render()
+		renderHighlights()
+	end
 
 	-- Moving to a legal destination (capture or quiet move)
 	if selected then
@@ -2190,6 +2310,7 @@ local function applyState(newState)
 	local listChanged = updateHistory(prev, newState, newMatch)
 
 	selected = nil
+	selectedDrop = nil
 	pendingPromotion = nil
 	promoOverlay.Visible = false
 	layout()

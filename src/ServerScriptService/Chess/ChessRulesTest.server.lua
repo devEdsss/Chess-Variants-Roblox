@@ -354,6 +354,70 @@ d:placeDuck(sq(1, 3))
 status, detail = d:getGameStatus()
 check("duck: stalemated player wins", status == "stalemate" and detail == "white wins")
 
+-- Crazyhouse
+local function canDrop(game, kind, file, rank)
+	for _, m in game:getLegalDrops() do
+		if m.drop == kind and m.to.file == file and m.to.rank == rank then
+			return true
+		end
+	end
+	return false
+end
+
+local c = ChessRules.new("Crazyhouse")
+c:makeMove(mv(5, 2, 5, 4))
+c:makeMove(mv(4, 7, 4, 5))
+c:makeMove(mv(5, 4, 4, 5))
+check("zh: captured pawn joins the capturer's reserve", c.pockets.w.P == 1)
+c:makeMove(mv(4, 8, 4, 5))
+check("zh: black gets a pawn back", c.pockets.b.P == 1)
+check("zh: cannot drop on an occupied square", not canDrop(c, "P", 1, 2))
+check("zh: cannot drop a pawn on rank 8", not canDrop(c, "P", 4, 8))
+check("zh: drop is accepted", (c:makeDrop({ drop = "P", to = sq(5, 4) })))
+check("zh: drop uses the piece and passes the turn", c.pockets.w.P == 0 and c.turn == "b")
+
+c:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "P", file = 1, rank = 7 },
+	{ color = "b", type = "K", file = 8, rank = 7 },
+	{ color = "b", type = "R", file = 2, rank = 8 },
+})
+c:makeMove({ from = sq(1, 7), to = sq(1, 8), promotion = "Q" })
+c:makeMove(mv(2, 8, 1, 8))
+check("zh: captured promoted queen returns as a pawn", c.pockets.b.P == 1 and c.pockets.b.Q == 0)
+
+c:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+	{ color = "b", type = "R", file = 1, rank = 1 },
+})
+c.pockets.w.N = 1
+check("zh: a drop can block check", canDrop(c, "N", 3, 1))
+check("zh: a drop that ignores check is illegal", not canDrop(c, "N", 3, 3))
+
+c:setPosition({
+	{ color = "w", type = "K", file = 7, rank = 6 },
+	{ color = "w", type = "N", file = 5, rank = 7 }, -- covers g8
+	{ color = "b", type = "K", file = 8, rank = 8 },
+})
+c.pockets.w.P = 1
+c:makeDrop({ drop = "P", to = sq(7, 7) })
+local zhStatus, zhDetail = c:getGameStatus()
+check("zh: pawn drop can checkmate", zhStatus == "checkmate" and zhDetail == "white wins")
+
+c:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+}, "w", { wK = false, wQ = false, bK = false, bQ = false })
+c.pockets.w.R = 1
+c.pockets.w.P = 1
+c:makeDrop({ drop = "R", to = sq(8, 1) })
+c:makeMove(mv(5, 8, 4, 8))
+check("zh: dropped rook cannot castle", not hasMove(c:getLegalMoves(), 5, 1, 7, 1))
+c:makeDrop({ drop = "P", to = sq(1, 2) })
+c:makeMove(mv(4, 8, 5, 8))
+check("zh: pawn dropped on its start rank can advance two", hasMove(c:getLegalMoves(), 1, 2, 1, 4))
+
 print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	warn("CHESS RULES TESTS FAILED")

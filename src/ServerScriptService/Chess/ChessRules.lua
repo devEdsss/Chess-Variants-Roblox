@@ -18,6 +18,7 @@ local KING_OFFSETS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, 
 local BISHOP_DIRS = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
 local ROOK_DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 local PROMOTION_TYPES = { "Q", "R", "B", "N" }
+local DROP_TYPES = { "P", "N", "B", "R", "Q" }
 
 local function idx(file, rank)
 	return (rank - 1) * 8 + file
@@ -50,9 +51,18 @@ local function applyMoveRaw(self, move)
 		self.board[idx(to.file, capRank)] = nil
 	end
 
+	-- Crazyhouse: a captured piece joins the capturer's reserve. A promoted
+	-- piece goes back to being a pawn.
+	if self.variant == "Crazyhouse" and captured then
+		local kind = captured.promoted and "P" or captured.type
+		if kind ~= "K" then
+			self.pockets[piece.color][kind] += 1
+		end
+	end
+
 	-- Promotion (defaults to Queen if no choice supplied)
 	if piece.type == "P" and (to.rank == 8 or to.rank == 1) then
-		piece = { color = piece.color, type = move.promotion or "Q" }
+		piece = { color = piece.color, type = move.promotion or "Q", promoted = true }
 	end
 	self.board[idx(to.file, to.rank)] = piece
 
@@ -102,7 +112,7 @@ local function applyMoveRaw(self, move)
 					if p.type == "R" then
 						if f == 1 and r == 1 then self.castling.wQ = false end
 						if f == 8 and r == 1 then self.castling.wK = false end
-							if f == 1 and r == 8 then self.castling.bQ = false end
+						if f == 1 and r == 8 then self.castling.bQ = false end
 						if f == 8 and r == 8 then self.castling.bK = false end
 					end
 				end
@@ -132,6 +142,27 @@ local function applyMoveRaw(self, move)
 	return captured
 end
 
+local function emptyPockets()
+	return {
+		w = { P = 0, N = 0, B = 0, R = 0, Q = 0 },
+		b = { P = 0, N = 0, B = 0, R = 0, Q = 0 },
+	}
+end
+
+-- Crazyhouse drop with NO legality checks. Dropped rooks never regain
+-- castling rights, because rights are only ever removed.
+local function applyDropRaw(self, move)
+	local color = self.turn
+	self.board[idx(move.to.file, move.to.rank)] = { color = color, type = move.drop }
+	self.pockets[color][move.drop] -= 1
+	self.enPassant = nil
+	self.halfmoveClock += 1
+	if color == "b" then
+		self.fullmoveNumber += 1
+	end
+	self.turn = enemyOf(color)
+end
+
 function ChessRules.new(variant)
 	local self = setmetatable({}, ChessRules)
 	self.variant = variant or "Classic"
@@ -154,6 +185,8 @@ function ChessRules.new(variant)
 	-- whether the side to move still has to relocate it
 	self.duck = nil
 	self.awaitingDuck = false
+	-- Crazyhouse reserves
+	self.pockets = emptyPockets()
 	self:recordPosition()
 	return self
 end
@@ -176,6 +209,7 @@ function ChessRules:setPosition(pieces, turn, castling, enPassant, halfmoveClock
 	self.moveHistory = {}
 	self.duck = nil
 	self.awaitingDuck = false
+	self.pockets = emptyPockets()
 	self:recordPosition()
 end
 
@@ -284,7 +318,7 @@ function ChessRules:isAtomicCheck(color)
 			if onBoard(f, r) then
 				local p = self.board[idx(f, r)]
 				-- a capturable piece of ours on that square means the enemy
-			-- can explode there and take our king with it
+				-- can explode there and take our king with it
 				if p and p.color == color and self:isSquareAttacked(f, r, enemy, false) then
 					return true
 				end
@@ -312,6 +346,7 @@ function ChessRules:clone()
 	copy.moveHistory = self.moveHistory
 	copy.duck = self.duck
 	copy.awaitingDuck = self.awaitingDuck
+	copy.pockets = { w = table.clone(self.pockets.w), b = table.clone(self.pockets.b) }
 	return copy
 end
 
@@ -376,10 +411,10 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 				if target and target.color == enemy then
 					if r == promoRank then
 						for _, t in PROMOTION_TYPES do
-						add(f, r, t)
-					end
+							add(f, r, t)
+						end
 					else
-					add(f, r)
+						add(f, r)
 					end
 				elseif self.enPassant and self.enPassant.file == f and self.enPassant.rank == r
 					and not self:isDuck(f, r) then
@@ -392,7 +427,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 			local f, r = file + o[1], rank + o[2]
 			if onBoard(f, r) and not self:isDuck(f, r) then
 				local target = self:getPiece(f, r)
-			if not target or target.color == enemy then
+				if not target or target.color == enemy then
 					add(f, r)
 				end
 			end
@@ -433,7 +468,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 							add(f, r)
 						end
 						break
-						end
+					end
 					add(f, r)
 					f += d[1]
 					r += d[2]
@@ -555,12 +590,58 @@ function ChessRules:placeDuck(square)
 	return true
 end
 
+-- Crazyhouse: every legal drop for a color, as { drop = type, to = square }.
+-- Kept separate from getLegalMoves because drops have no "from" square.
+function ChessRules:getLegalDrops(color)
+	color = color or self.turn
+	local drops = {}
+	if self.variant ~= "Crazyhouse" then
+		return drops
+	end
+	-- A drop can never expose your own king, so only test when in check
+	local inCheck = self:isInCheck(color)
+	for _, kind in DROP_TYPES do
+		if self.pockets[color][kind] > 0 then
+			for rank = 1, 8 do
+				for file = 1, 8 do
+					local backRank = rank == 1 or rank == 8
+					if not self.board[idx(file, rank)] and not (kind == "P" and backRank) then
+						local ok = true
+						if inCheck then
+							-- only blocking drops survive
+							local sim = self:clone()
+							sim.board[idx(file, rank)] = { color = color, type = kind }
+							ok = not sim:isInCheck(color)
+						end
+						if ok then
+							drops[#drops + 1] = { drop = kind, to = { file = file, rank = rank } }
+						end
+					end
+				end
+			end
+		end
+	end
+	return drops
+end
+
+function ChessRules:makeDrop(move)
+	for _, d in self:getLegalDrops(self.turn) do
+		if d.drop == move.drop and sameSquare(d.to, move.to) then
+			applyDropRaw(self, d)
+			self.moveHistory[#self.moveHistory + 1] = d
+			self:recordPosition()
+			return true
+		end
+	end
+	return false, "illegal drop"
+end
+
 function ChessRules:positionKey()
 	local parts = {}
 	for rank = 1, 8 do
 		for file = 1, 8 do
 			local p = self.board[idx(file, rank)]
-			parts[#parts + 1] = p and (p.color .. p.type) or "-"
+			parts[#parts + 1] = p and (p.color .. p.type .. (p.promoted and "~" or "")) or "-"
 		end
 	end
 	parts[#parts + 1] = self.turn
@@ -569,6 +650,13 @@ function ChessRules:positionKey()
 	parts[#parts + 1] = self.enPassant and (self.enPassant.file .. ":" .. self.enPassant.rank) or "-"
 	if self.duck then
 		parts[#parts + 1] = "duck" .. self.duck.file .. self.duck.rank
+	end
+	if self.variant == "Crazyhouse" then
+		for _, color in { "w", "b" } do
+			for _, kind in DROP_TYPES do
+				parts[#parts + 1] = tostring(self.pockets[color][kind])
+			end
+		end
 	end
 	return table.concat(parts, ",")
 end
@@ -617,7 +705,7 @@ function ChessRules:isInsufficientMaterial()
 					hasOther = true
 				end
 			end
-			end
+		end
 	end
 	if hasOther then
 		return false
@@ -679,7 +767,7 @@ function ChessRules:getGameStatus()
 			return "threefold repetition", "draw"
 		end
 		if self:isFiftyMoveDraw() then
-				return "50-move rule", "draw"
+			return "50-move rule", "draw"
 		end
 		if self:isInCheck(self.turn) then
 			return "check"
@@ -687,19 +775,21 @@ function ChessRules:getGameStatus()
 		return "ongoing"
 	end
 	local moves = self:getLegalMoves(self.turn)
-	if #moves == 0 then
+	if #moves == 0 and #self:getLegalDrops(self.turn) == 0 then
 		if self:isInCheck(self.turn) then
 			return "checkmate", self.turn == "w" and "black wins" or "white wins"
 		end
 		return "stalemate", "draw"
 	end
-	if self:isInsufficientMaterial() then
+	-- Pieces come back in Crazyhouse, so no material or 50-move draws
+	local classicDraws = self.variant ~= "Crazyhouse"
+	if classicDraws and self:isInsufficientMaterial() then
 		return "insufficient material", "draw"
 	end
 	if self:isThreefoldRepetition() then
 		return "threefold repetition", "draw"
 	end
-	if self:isFiftyMoveDraw() then
+	if classicDraws and self:isFiftyMoveDraw() then
 		return "50-move rule", "draw"
 	end
 	if self:isInCheck(self.turn) then
