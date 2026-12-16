@@ -135,6 +135,7 @@ local clockSnapshot = nil -- { w, b, activeColor, running, playing, myColor, at 
 -- Forward declarations (these reference each other)
 local createPieceLabel
 local createPieceLabel_glyph
+local createDuckLabel
 local onPointerDown
 local layout
 local renderPieces
@@ -1354,7 +1355,7 @@ end
 -- Returns true when the list of moves changed (new move or new game)
 local function updateHistory(prev, new, newMatch)
 	if newMatch or #history == 0 then
-		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn } }
+		history = { { board = new.board, lastMove = nil, san = "", status = new.status, turn = new.turn, duck = new.duck } }
 		viewIndex = nil
 		return true
 	end
@@ -1362,6 +1363,13 @@ local function updateHistory(prev, new, newMatch)
 	if boardsEqual(top.board, new.board) then
 		top.status = new.status
 		top.turn = new.turn
+		-- A duck placement completes the last ply: append it to the notation
+		local d, old = new.duck, top.duck
+		if d and (not old or old.file ~= d.file or old.rank ~= d.rank) then
+			top.duck = d
+			top.san ..= "@" .. squareName(d)
+			return true
+		end
 		return false
 	end
 	local san = if new.lastMove then notate(top.board, new.lastMove, prev and prev.legalMoves, new) else "?"
@@ -1371,6 +1379,7 @@ local function updateHistory(prev, new, newMatch)
 		san = san,
 		status = new.status,
 		turn = new.turn,
+		duck = new.duck,
 	}
 	return true
 end
@@ -1470,6 +1479,14 @@ local function displayBoard()
 	return state and state.board
 end
 
+local function displayDuck()
+	local e = viewEntry()
+	if e then
+		return e.duck
+	end
+	return state and state.duck
+end
+
 local function displayLastMove()
 	local e = viewEntry()
 	if e then
@@ -1516,6 +1533,16 @@ renderPieces = function(animate)
 			end
 		end
 	end
+	local duck = displayDuck()
+	if duck then
+		local label = createDuckLabel()
+		local x, y = pieceLabelPos(duck.file, duck.rank)
+		label.Position = UDim2.fromOffset(x, y)
+		label.Size = UDim2.fromOffset(squareSize, squareSize)
+		label.ZIndex = 2
+		label.Parent = board
+		pieceLabels.duck = label -- cleared with the pieces on the next render
+	end
 end
 
 renderHighlights = function()
@@ -1554,6 +1581,12 @@ renderHighlights = function()
 			end
 		end
 	end
+	if state.awaitingDuck and state.yourColor == state.turn and not viewIndex then
+		-- Show where the duck can go
+		for _, s in state.duckSquares do
+			squareByIndex[boardIndex(s.file, s.rank)].moveDot.Visible = true
+		end
+	end
 	if selected and not viewIndex then
 		local selSq = squareByIndex[boardIndex(selected.file, selected.rank)]
 		if selSq then
@@ -1582,7 +1615,9 @@ local function updateStatus()
 	end
 	local turnName = if state.turn == "w" then "White" else "Black"
 	local text
-	if state.status == "ongoing" then
+	if state.awaitingDuck then
+		text = turnName .. ": place the duck"
+	elseif state.status == "ongoing" then
 		text = turnName .. " to move"
 	elseif state.status == "check" then
 		text = turnName .. " is in check"
@@ -1701,6 +1736,17 @@ player:GetAttributeChangedSignal("ChessRating"):Connect(updateCards)
 -- Moves and the promotion picker
 ----------------------------------------------------------------
 
+local function sendDuck(file, rank)
+	for _, sq in state.duckSquares do
+		if sq.file == file and sq.rank == rank then
+			if requestMoveEvent then
+				requestMoveEvent:FireServer({ duck = { file = file, rank = rank } })
+			end
+			return
+		end
+	end
+end
+
 local function sendMove(move)
 	selected = nil
 	if requestMoveEvent then
@@ -1789,6 +1835,10 @@ local function handleSquareActivated(file, rank)
 	end
 	local canMove = state.practice or state.yourColor == state.turn
 	if not canMove then
+		return
+	end
+	if state.awaitingDuck then
+		sendDuck(file, rank)
 		return
 	end
 	local code = state.board[boardIndex(file, rank)]
@@ -2017,6 +2067,44 @@ createPieceLabel_glyph = function(color, ptype)
 	return label
 end
 
+-- The Duck variant's blocker: SkinConfig.Duck.Image, or an emoji while
+-- that is empty or fails to load
+createDuckLabel = function()
+	local function emoji()
+		local text = Instance.new("TextLabel")
+		text.Name = "Duck"
+		text.BackgroundTransparency = 1
+		text.Active = false
+		text.Text = "\u{1F986}"
+		text.TextScaled = true
+		text.InputBegan:Connect(onPointerDown)
+		return text
+	end
+
+	local image = SkinConfig.Duck and SkinConfig.Duck.Image or ""
+	if image == "" then
+		return emoji()
+	end
+	local label = Instance.new("ImageLabel")
+	label.Name = "Duck"
+	label.BackgroundTransparency = 1
+	label.Active = false
+	label.Image = image
+	label.ScaleType = Enum.ScaleType.Fit
+	label.InputBegan:Connect(onPointerDown)
+	task.delay(4, function()
+		if label.Parent and not label.IsLoaded then
+			warn("[Duck] Image not loaded: " .. image)
+			label.Image = ""
+			local fallback = emoji()
+			fallback.Size = UDim2.fromScale(1, 1)
+			fallback.ZIndex = label.ZIndex
+			fallback.Parent = label
+		end
+	end)
+	return label
+end
+
 ----------------------------------------------------------------
 -- Sprite-sheet animation loop
 ----------------------------------------------------------------
@@ -2105,7 +2193,10 @@ local function applyState(newState)
 	pendingPromotion = nil
 	promoOverlay.Visible = false
 	layout()
-	renderPieces(prev ~= nil and not newMatch)
+	-- Don't replay the piece slide when only the duck moved
+	local duckPlaced = prev ~= nil and prev.awaitingDuck and not newState.awaitingDuck
+		and newState.phase == "playing"
+	renderPieces(prev ~= nil and not newMatch and not duckPlaced)
 	renderHighlights()
 	updateStatus()
 	updateMatchControls()

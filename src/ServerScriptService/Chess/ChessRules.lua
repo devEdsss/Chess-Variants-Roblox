@@ -150,6 +150,10 @@ function ChessRules.new(variant)
 	self.fullmoveNumber = 1
 	self.positionCounts = {}
 	self.moveHistory = {}
+	-- Duck variant: the duck's square (nil until first placed), and
+	-- whether the side to move still has to relocate it
+	self.duck = nil
+	self.awaitingDuck = false
 	self:recordPosition()
 	return self
 end
@@ -170,6 +174,8 @@ function ChessRules:setPosition(pieces, turn, castling, enPassant, halfmoveClock
 	self.fullmoveNumber = 1
 	self.positionCounts = {}
 	self.moveHistory = {}
+	self.duck = nil
+	self.awaitingDuck = false
 	self:recordPosition()
 end
 
@@ -178,6 +184,15 @@ function ChessRules:getPiece(file, rank)
 		return nil
 	end
 	return self.board[idx(file, rank)]
+end
+
+function ChessRules:isDuck(file, rank)
+	return self.duck ~= nil and self.duck.file == file and self.duck.rank == rank
+end
+
+-- Empty, on the board, and not holding the duck
+function ChessRules:isOpen(file, rank)
+	return onBoard(file, rank) and not self.board[idx(file, rank)] and not self:isDuck(file, rank)
 end
 
 function ChessRules:findKing(color)
@@ -240,6 +255,9 @@ function ChessRules:isSquareAttacked(file, rank, byColor, includeKing)
 end
 
 function ChessRules:isInCheck(color)
+	if self.variant == "Duck" then
+		return false -- no check in Duck chess
+	end
 	if self.variant == "Atomic" then
 		return self:isAtomicCheck(color)
 	end
@@ -292,6 +310,8 @@ function ChessRules:clone()
 	copy.fullmoveNumber = self.fullmoveNumber
 	copy.positionCounts = self.positionCounts
 	copy.moveHistory = self.moveHistory
+	copy.duck = self.duck
+	copy.awaitingDuck = self.awaitingDuck
 	return copy
 end
 
@@ -301,23 +321,24 @@ function ChessRules:generateCastlingMoves(file, rank, color, moves)
 		return
 	end
 	local enemy = enemyOf(color)
-	-- Kingside: f1/g1 empty, king not in check, f1 and g1 not attacked
+	-- Duck chess allows castling out of, through and into attacks
+	local ignoreAttacks = self.variant == "Duck"
+	local function safe(f)
+		return ignoreAttacks or not self:isSquareAttacked(f, homeRank, enemy)
+	end
+	-- Kingside: f1/g1 open, king not in check, f1 and g1 not attacked
 	if self.castling[color .. "K"]
-		and not self:getPiece(6, homeRank)
-		and not self:getPiece(7, homeRank)
-		and not self:isSquareAttacked(5, homeRank, enemy)
-		and not self:isSquareAttacked(6, homeRank, enemy)
-		and not self:isSquareAttacked(7, homeRank, enemy) then
+		and self:isOpen(6, homeRank)
+		and self:isOpen(7, homeRank)
+		and safe(5) and safe(6) and safe(7) then
 		moves[#moves + 1] = { from = { file = 5, rank = homeRank }, to = { file = 7, rank = homeRank }, castling = "K" }
 	end
-	-- Queenside: b1/c1/d1 empty, king not in check, d1 and c1 not attacked
+	-- Queenside: b1/c1/d1 open, king not in check, d1 and c1 not attacked
 	if self.castling[color .. "Q"]
-		and not self:getPiece(2, homeRank)
-		and not self:getPiece(3, homeRank)
-		and not self:getPiece(4, homeRank)
-		and not self:isSquareAttacked(5, homeRank, enemy)
-		and not self:isSquareAttacked(4, homeRank, enemy)
-		and not self:isSquareAttacked(3, homeRank, enemy) then
+		and self:isOpen(2, homeRank)
+		and self:isOpen(3, homeRank)
+		and self:isOpen(4, homeRank)
+		and safe(5) and safe(4) and safe(3) then
 		moves[#moves + 1] = { from = { file = 5, rank = homeRank }, to = { file = 3, rank = homeRank }, castling = "Q" }
 	end
 end
@@ -335,7 +356,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 		local startRank = color == "w" and 2 or 7
 		local promoRank = color == "w" and 8 or 1
 		local one = rank + dir
-		if onBoard(file, one) and not self:getPiece(file, one) then
+		if self:isOpen(file, one) then
 			if one == promoRank then
 				for _, t in PROMOTION_TYPES do
 					add(file, one, t)
@@ -343,7 +364,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 			else
 				add(file, one)
 				local two = rank + dir * 2
-				if rank == startRank and not self:getPiece(file, two) then
+				if rank == startRank and self:isOpen(file, two) then
 					add(file, two)
 				end
 			end
@@ -360,7 +381,8 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 					else
 					add(f, r)
 					end
-				elseif self.enPassant and self.enPassant.file == f and self.enPassant.rank == r then
+				elseif self.enPassant and self.enPassant.file == f and self.enPassant.rank == r
+					and not self:isDuck(f, r) then
 					add(f, r)
 				end
 			end
@@ -368,7 +390,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 	elseif piece.type == "N" then
 		for _, o in KNIGHT_OFFSETS do
 			local f, r = file + o[1], rank + o[2]
-			if onBoard(f, r) then
+			if onBoard(f, r) and not self:isDuck(f, r) then
 				local target = self:getPiece(f, r)
 			if not target or target.color == enemy then
 					add(f, r)
@@ -378,7 +400,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 	elseif piece.type == "K" then
 		for _, o in KING_OFFSETS do
 			local f, r = file + o[1], rank + o[2]
-			if onBoard(f, r) then
+			if onBoard(f, r) and not self:isDuck(f, r) then
 				local target = self:getPiece(f, r)
 				if self.variant == "Atomic" then
 					-- Kings may never capture (the explosion would remove
@@ -404,7 +426,7 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 		for _, dirSet in dirSets do
 			for _, d in dirSet do
 				local f, r = file + d[1], rank + d[2]
-				while onBoard(f, r) do
+				while onBoard(f, r) and not self:isDuck(f, r) do
 					local target = self.board[idx(f, r)]
 					if target then
 						if target.color == enemy then
@@ -438,6 +460,14 @@ end
 -- A move is legal only if it does not leave that color's own king in check.
 function ChessRules:getLegalMoves(color)
 	color = color or self.turn
+	if self.variant == "Duck" then
+		-- No check, so every pseudo-legal move is legal. None are available
+		-- while the duck is waiting to be placed or once a king is gone.
+		if self.awaitingDuck or not self:findKing("w") or not self:findKing("b") then
+			return {}
+		end
+		return self:generatePseudoMoves(color)
+	end
 	local pseudo = self:generatePseudoMoves(color)
 	local legal = {}
 	if self.variant == "Atomic" then
@@ -483,8 +513,44 @@ function ChessRules:makeMove(move)
 	if not self:isLegalMove(move) then
 		return false, "illegal move"
 	end
+	local mover = self.turn
 	applyMoveRaw(self, move)
 	self.moveHistory[#self.moveHistory + 1] = move
+	if self.variant == "Duck" and self:findKing(enemyOf(mover)) then
+		-- The turn is only half done: the mover still has to place the duck.
+		-- (Capturing the king ends the game at once, with no duck step.)
+		self.turn = mover
+		self.awaitingDuck = true
+		return true
+	end
+	self:recordPosition()
+	return true
+end
+
+-- Squares the duck may move to: any empty square except the one it is on
+function ChessRules:getDuckSquares()
+	local out = {}
+	if not self.awaitingDuck then
+		return out
+	end
+	for rank = 1, 8 do
+		for file = 1, 8 do
+			if self:isOpen(file, rank) then
+				out[#out + 1] = { file = file, rank = rank }
+			end
+		end
+	end
+	return out
+end
+
+-- Second half of a Duck turn. Returns true on success; false, reason otherwise.
+function ChessRules:placeDuck(square)
+	if not self.awaitingDuck or not self:isOpen(square.file, square.rank) then
+		return false, "illegal duck square"
+	end
+	self.duck = { file = square.file, rank = square.rank }
+	self.awaitingDuck = false
+	self.turn = enemyOf(self.turn)
 	self:recordPosition()
 	return true
 end
@@ -501,6 +567,9 @@ function ChessRules:positionKey()
 	parts[#parts + 1] = (self.castling.wK and "K" or "-") .. (self.castling.wQ and "Q" or "-")
 		.. (self.castling.bK and "k" or "-") .. (self.castling.bQ and "q" or "-")
 	parts[#parts + 1] = self.enPassant and (self.enPassant.file .. ":" .. self.enPassant.rank) or "-"
+	if self.duck then
+		parts[#parts + 1] = "duck" .. self.duck.file .. self.duck.rank
+	end
 	return table.concat(parts, ",")
 end
 
@@ -566,6 +635,28 @@ end
 -- "checkmate" | "stalemate" | "insufficient material" | "threefold repetition"
 -- | "50-move rule" | "check" | "ongoing"
 function ChessRules:getGameStatus()
+	if self.variant == "Duck" then
+		if not self:findKing("b") then
+			return "king captured", "white wins"
+		end
+		if not self:findKing("w") then
+			return "king captured", "black wins"
+		end
+		if self.awaitingDuck then
+			return "ongoing"
+		end
+		-- Stalemate WINS for the player who has no moves
+		if #self:getLegalMoves(self.turn) == 0 then
+			return "stalemate", self.turn == "w" and "white wins" or "black wins"
+		end
+		if self:isThreefoldRepetition() then
+			return "threefold repetition", "draw"
+		end
+		if self:isFiftyMoveDraw() then
+			return "50-move rule", "draw"
+		end
+		return "ongoing"
+	end
 	if self.variant == "Atomic" then
 		-- A missing king means it was exploded by the previous move
 		if not self:findKing("b") then

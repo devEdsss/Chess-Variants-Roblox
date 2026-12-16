@@ -49,7 +49,7 @@ local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true, Atomic = true }
+local MODES = { Classic = true, Atomic = true, Duck = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -205,6 +205,9 @@ function Match:buildState(forPlayer)
 		yourColor = yourColor,
 		legalMoves = legalMoves,
 		lastMove = lastMove,
+		duck = self.rules.duck,
+		awaitingDuck = self.phase == "playing" and self.rules.awaitingDuck,
+		duckSquares = self.phase == "playing" and self.rules:getDuckSquares() or {},
 		status = self.status,
 		statusDetail = self.statusDetail,
 		practice = false,
@@ -253,16 +256,30 @@ function Match:handleRequestMove(player, move)
 	if not color or color ~= self.rules.turn then
 		return -- not this player's turn
 	end
-	if type(move) ~= "table" or not isValidSquare(move.from) or not isValidSquare(move.to) then
-		return
-	end
-	if move.promotion ~= nil and not PROMOTION_TYPES[move.promotion] then
+	if type(move) ~= "table" then
 		return
 	end
 
-	local ok = self.rules:makeMove(move)
-	if not ok then
-		return -- illegal move; state stays as-is
+	if move.duck ~= nil then
+		-- Second half of a Duck turn
+		if not isValidSquare(move.duck) or not self.rules:placeDuck(move.duck) then
+			return
+		end
+	else
+		if not isValidSquare(move.from) or not isValidSquare(move.to) then
+			return
+		end
+		if move.promotion ~= nil and not PROMOTION_TYPES[move.promotion] then
+			return
+		end
+		if not self.rules:makeMove(move) then
+			return -- illegal move; state stays as-is
+		end
+		if self.rules.awaitingDuck then
+			-- Same player, same clock, until the duck is placed
+			self:broadcastState()
+			return
+		end
 	end
 
 	-- Clock bookkeeping: the mover's clock stops, gains the increment,
@@ -274,7 +291,9 @@ function Match:handleRequestMove(player, move)
 	self.drawOfferBy = nil -- a move invalidates any pending draw offer
 
 	local status, detail = self.rules:getGameStatus()
-	if status == "checkmate" then
+	if self.mode == "Duck" and (status == "king captured" or status == "stalemate") then
+		self:endGame(status, detail, detail == "white wins" and "w" or "b")
+	elseif status == "checkmate" then
 		-- The side that just moved delivered mate.
 		self:endGame(status, detail, color)
 	elseif status == "king exploded" then

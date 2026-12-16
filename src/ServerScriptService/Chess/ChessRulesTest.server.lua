@@ -284,6 +284,76 @@ g:setPosition({
 })
 check("K+P vs K is NOT insufficient material", not g:isInsufficientMaterial())
 
+-- Duck chess
+local function sq(file, rank)
+	return { file = file, rank = rank }
+end
+local function mv(ff, fr, tf, tr)
+	return { from = sq(ff, fr), to = sq(tf, tr) }
+end
+
+local d = ChessRules.new("Duck")
+check("duck: cannot place before moving", not (d:placeDuck(sq(5, 3))))
+check("duck: e2-e4 accepted", (d:makeMove(mv(5, 2, 5, 4))))
+check("duck: still white's turn until the duck is placed", d.turn == "w" and d.awaitingDuck)
+check("duck: no second piece move", not (d:makeMove(mv(4, 2, 4, 4))))
+check("duck: cannot go on an occupied square", not (d:placeDuck(sq(5, 4))))
+check("duck: placed on e6", (d:placeDuck(sq(5, 6))))
+check("duck: turn passes to black", d.turn == "b" and not d.awaitingDuck)
+check("duck: blocks a single push", not hasMove(d:getLegalMoves(), 5, 7, 5, 6))
+check("duck: blocks a double push", not hasMove(d:getLegalMoves(), 5, 7, 5, 5))
+d:makeMove(mv(1, 7, 1, 6))
+check("duck: must move to a different square", not (d:placeDuck(sq(5, 6))))
+
+d:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "R", file = 8, rank = 1 },
+	{ color = "w", type = "R", file = 1, rank = 1 },
+	{ color = "w", type = "N", file = 1, rank = 3 },
+	{ color = "b", type = "R", file = 6, rank = 8 },
+	{ color = "b", type = "K", file = 8, rank = 8 },
+}, "w", { wK = true, wQ = true, bK = false, bQ = false })
+check("duck: may castle through an attacked square", hasMove(d:getLegalMoves(), 5, 1, 7, 1))
+d.duck = sq(1, 2)
+check("duck: rook cannot slide through the duck", not hasMove(d:getLegalMoves(), 1, 1, 1, 2))
+d.duck = sq(2, 1)
+check("duck: blocks queenside castling", not hasMove(d:getLegalMoves(), 5, 1, 3, 1))
+d.duck = sq(1, 4)
+check("duck: knight jumps over it", hasMove(d:getLegalMoves(), 1, 3, 2, 5))
+check("duck: king may walk into attack", hasMove(d:getLegalMoves(), 5, 1, 6, 2))
+
+d:setPosition({
+	{ color = "w", type = "K", file = 5, rank = 1 },
+	{ color = "w", type = "Q", file = 5, rank = 2 },
+	{ color = "b", type = "K", file = 5, rank = 8 },
+})
+d:makeMove(mv(5, 2, 5, 8))
+local status, detail = d:getGameStatus()
+check("duck: capturing the king wins", status == "king captured" and detail == "white wins" and not d.awaitingDuck)
+
+d:setPosition({
+	{ color = "w", type = "K", file = 1, rank = 1 },
+	{ color = "w", type = "P", file = 1, rank = 2 },
+	{ color = "b", type = "K", file = 8, rank = 8 },
+	{ color = "b", type = "R", file = 2, rank = 8 },
+}, "b")
+d:makeMove(mv(2, 8, 2, 2))
+d:placeDuck(sq(1, 3))
+check("duck: a player with a capture is not stalemated", (d:getGameStatus()) == "ongoing")
+d:setPosition({
+	{ color = "w", type = "K", file = 1, rank = 1 },
+	{ color = "w", type = "P", file = 2, rank = 1 },
+	{ color = "w", type = "P", file = 2, rank = 2 },
+	{ color = "w", type = "P", file = 1, rank = 2 },
+	{ color = "w", type = "P", file = 2, rank = 3 },
+	{ color = "b", type = "P", file = 2, rank = 4 },
+	{ color = "b", type = "K", file = 8, rank = 8 },
+}, "b")
+d:makeMove(mv(8, 8, 8, 7))
+d:placeDuck(sq(1, 3))
+status, detail = d:getGameStatus()
+check("duck: stalemated player wins", status == "stalemate" and detail == "white wins")
+
 print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	warn("CHESS RULES TESTS FAILED")

@@ -52,7 +52,7 @@ local ranked = true
 local VARIANTS = {
 	{ Key = "Classic", Title = "Classic", Available = true },
 	{ Key = "Bughouse", Title = "Bughouse", Available = false },
-	{ Key = "Duck", Title = "Duck", Available = false },
+	{ Key = "Duck", Title = "Duck", Available = true },
 	{ Key = "Atomic", Title = "Atomic", Available = true },
 	{ Key = "Crazyhouse", Title = "Crazyhouse", Available = false },
 	{ Key = "FogOfWar", Title = "Fog of War", Available = false },
