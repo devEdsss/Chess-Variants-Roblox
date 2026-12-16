@@ -462,6 +462,7 @@ local presetButtons = {}
 local presetCount = #TimeControls.Categories
 
 local ratingLabel -- forward declaration, built below
+local updateMyCard -- forward declaration, defined below
 
 local function currentCategory()
 	for _, category in TimeControls.Categories do
@@ -474,7 +475,7 @@ end
 
 local function updateRatingLabel()
 	if ratingLabel then
-		local rating = math.floor(player:GetAttribute("ChessRating") or 400)
+		local rating = math.floor(player:GetAttribute("ChessRating_" .. selectedCategory) or 1200)
 		ratingLabel.Text = "Your " .. selectedCategory .. " rating: " .. tostring(rating)
 	end
 end
@@ -509,6 +510,9 @@ local function refreshCategories()
 		b.TextColor3 = if selected then palette.Accent else palette.Text
 	end
 	updateRatingLabel()
+	if updateMyCard then
+		updateMyCard()
+	end
 end
 
 for order, category in TimeControls.Categories do
@@ -661,7 +665,9 @@ ratingLabel.TextSize = 13
 ratingLabel.TextColor3 = palette.Text
 ratingLabel.LayoutOrder = 8
 ratingLabel.Parent = left
-player:GetAttributeChangedSignal("ChessRating"):Connect(updateRatingLabel)
+for _, category in TimeControls.Categories do
+	player:GetAttributeChangedSignal("ChessRating_" .. category.Name):Connect(updateRatingLabel)
+end
 
 -- Tasks / Bots / Friends tiles
 local tilesRow = Instance.new("Frame")
@@ -773,7 +779,8 @@ local WHITE_PIECE = Color3.fromRGB(250, 250, 250)
 local BLACK_PIECE = Color3.fromRGB(28, 28, 32)
 
 -- Same skin the match board uses (SkinConfig.ActiveSkin), so the preview matches
-local activeSkin = SkinConfig.Skins[SkinConfig.ActiveSkin]
+local equippedSkinName = player:GetAttribute("ChessEquippedSkin") or SkinConfig.ActiveSkin
+local activeSkin = SkinConfig.Skins[equippedSkinName]
 if not activeSkin then
 	_, activeSkin = next(SkinConfig.Skins)
 end
@@ -916,12 +923,14 @@ oppSub.Text = ""
 local _, myAvatar, myName, mySub = playerCard(true)
 myName.Text = player.DisplayName
 
-local function updateMyCard()
-	local rating = math.floor(player:GetAttribute("ChessRating") or 400)
+updateMyCard = function()
+	local rating = math.floor(player:GetAttribute("ChessRating_" .. selectedCategory) or 1200)
 	myName.Text = player.DisplayName .. "  " .. rating
 	mySub.Text = "Level " .. (player:GetAttribute("ChessLevel") or 1)
 end
-player:GetAttributeChangedSignal("ChessRating"):Connect(updateMyCard)
+for _, category in TimeControls.Categories do
+	player:GetAttributeChangedSignal("ChessRating_" .. category.Name):Connect(updateMyCard)
+end
 player:GetAttributeChangedSignal("ChessLevel"):Connect(updateMyCard)
 updateMyCard()
 

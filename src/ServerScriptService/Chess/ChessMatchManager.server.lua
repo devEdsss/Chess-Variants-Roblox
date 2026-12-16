@@ -11,7 +11,8 @@
 	- Validates every remote request (moves, resign, draw, rematch)
 	- Ends games on timeout, resignation, draw agreement, board result,
 	  or disconnect; supports rematch with swapped colors
-	- Updates Elo-style ratings after ranked games (in-memory)
+	- Updates Elo ratings after ranked games via the PlayerData
+	  module (separate ratings per time control, persisted)
 
 	All game state lives here. Clients only render what the GameState
 	remote sends them.
@@ -24,6 +25,7 @@ local RunService = game:GetService("RunService")
 local chessFolder = ReplicatedStorage:WaitForChild("Chess")
 local TimeControls = require(chessFolder:WaitForChild("TimeControls"))
 local ChessRules = require(script.Parent:WaitForChild("ChessRules"))
+local PlayerData = require(script.Parent:WaitForChild("PlayerData"))
 
 local remotes = chessFolder:WaitForChild("Remotes")
 local gameStateEvent = remotes:WaitForChild("GameState")
@@ -35,6 +37,8 @@ local drawResponseEvent = remotes:WaitForChild("DrawResponse")
 local findGameEvent = remotes:WaitForChild("FindGame")
 local cancelSearchEvent = remotes:WaitForChild("CancelSearch")
 local leaveMatchEvent = remotes:WaitForChild("LeaveMatch")
+local getLeaderboardEvent = remotes:WaitForChild("GetLeaderboard")
+local setSkinEvent = remotes:WaitForChild("SetSkin")
 
 local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 
@@ -42,17 +46,12 @@ local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 -- modes as locked / coming soon.
 local MODES = { Classic = true }
 
-local DEFAULT_RATING = 1000
-local ELO_K = 24
-
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
 -- Queue entries: { player, mode, category, presetIndex, ranked, rating }
 local waitingQueue = {}
 -- lastSearch[player] = the settings the player last searched with
 local lastSearch = {}
--- ratings[userId] = current rating (in-memory; persistence comes later)
-local ratings = {}
 
 -- Forward declarations (these reference each other)
 local startMatch
@@ -60,27 +59,15 @@ local notifyWaiting
 local tryPairPlayers
 
 ----------------------------------------------------------------
--- Ratings
+-- Ratings (delegated to PlayerData; server-only, persisted)
 ----------------------------------------------------------------
 
-local function getRating(player)
-	return ratings[player.UserId] or DEFAULT_RATING
-end
-
-local function setRating(player, value)
-	value = math.round(value)
-	ratings[player.UserId] = value
-	if player.Parent then
-		player:SetAttribute("ChessRating", value)
-	end
-end
-
-local function expectedScore(ratingA, ratingB)
-	return 1 / (1 + 10 ^ ((ratingB - ratingA) / 400))
+local function getRating(player, category)
+	return PlayerData.getRating(player, category)
 end
 
 -- Applies an Elo update after a ranked match ends. winnerColor is
--- "w", "b", or nil for a draw.
+-- "w", "b", or nil for a draw. Casual matches never reach here.
 local function applyElo(match, winnerColor)
 	if not match.ranked or match.eloApplied then
 		return
@@ -90,11 +77,8 @@ local function applyElo(match, winnerColor)
 	if not white or not black then
 		return
 	end
-	local ra, rb = getRating(white), getRating(black)
-	local scoreWhite = if winnerColor == "w" then 1 elseif winnerColor == "b" then 0 else 0.5
-	local ea = expectedScore(ra, rb)
-	setRating(white, ra + ELO_K * (scoreWhite - ea))
-	setRating(black, rb + ELO_K * (1 - scoreWhite - (1 - ea)))
+	local whiteScore = if winnerColor == "w" then 1 elseif winnerColor == "b" then 0 else 0.5
+	PlayerData.applyMatchResult(white, black, match.categoryName, whiteScore)
 end
 
 ----------------------------------------------------------------
@@ -355,7 +339,7 @@ function Match:handleDisconnect(player)
 				category = search.category,
 				presetIndex = search.presetIndex,
 				ranked = search.ranked,
-				rating = getRating(remaining),
+				rating = getRating(remaining, search.category),
 			}
 			table.insert(waitingQueue, entry)
 			notifyWaiting(entry)
@@ -374,6 +358,9 @@ startMatch = function(whitePlayer, blackPlayer, preset, categoryName, mode, rank
 	local match = Match.new(whitePlayer, blackPlayer, preset, categoryName, mode, ranked)
 	matchByPlayer[whitePlayer] = match
 	matchByPlayer[blackPlayer] = match
+	-- Surface the played category's rating on both players' cards.
+	PlayerData.setActiveCategory(whitePlayer, categoryName)
+	PlayerData.setActiveCategory(blackPlayer, categoryName)
 	match:broadcastState()
 end
 
@@ -485,17 +472,8 @@ local function categoryExists(name)
 	return false
 end
 
-local function onPlayerAdded(player)
-	-- Surface the current rating to the client for the menu.
-	if not player:GetAttribute("ChessRating") then
-		player:SetAttribute("ChessRating", getRating(player))
-	end
-end
-
-Players.PlayerAdded:Connect(onPlayerAdded)
-for _, player in Players:GetPlayers() do
-	onPlayerAdded(player)
-end
+-- Player attributes (ratings, stats, equipped skin) are managed by
+-- the PlayerData module.
 
 Players.PlayerRemoving:Connect(function(player)
 	-- Remove from the queue if still searching.
@@ -581,7 +559,7 @@ findGameEvent.OnServerEvent:Connect(function(player, request)
 		category = category,
 		presetIndex = presetIndex,
 		ranked = ranked,
-		rating = getRating(player),
+		rating = getRating(player, category),
 	}
 	lastSearch[player] = {
 		mode = mode,
@@ -611,6 +589,21 @@ leaveMatchEvent.OnServerEvent:Connect(function(player)
 		end
 	end
 	pushMenuState(player)
+end)
+
+-- Request a category leaderboard. The reply arrives on the same
+-- remote as (category, entries).
+getLeaderboardEvent.OnServerEvent:Connect(function(player, category, limit)
+	if type(category) ~= "string" then
+		return
+	end
+	local entries = PlayerData.getLeaderboard(category, limit)
+	getLeaderboardEvent:FireClient(player, category, entries)
+end)
+
+-- Equip a skin (validated against SkinConfig inside PlayerData).
+setSkinEvent.OnServerEvent:Connect(function(player, skinName)
+	PlayerData.setEquippedSkin(player, skinName)
 end)
 
 ----------------------------------------------------------------

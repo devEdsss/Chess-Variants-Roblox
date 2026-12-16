@@ -45,8 +45,9 @@ local drawResponseEvent = remotes and remotes:FindFirstChild("DrawResponse")
 local leaveMatchEvent = remotes and remotes:FindFirstChild("LeaveMatch")
 local gameStateEvent = remotes and remotes:WaitForChild("GameState", 5)
 
--- Resolve the active skin (fall back to the first defined skin)
-local skinName = SkinConfig.ActiveSkin
+-- Resolve the active skin (the player's equipped skin, falling
+-- back to the configured default, then the first defined skin)
+local skinName = player:GetAttribute("ChessEquippedSkin") or SkinConfig.ActiveSkin
 local skin = SkinConfig.Skins[skinName]
 if not skin then
 	skinName, skin = next(SkinConfig.Skins)
