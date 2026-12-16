@@ -49,7 +49,7 @@ local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true }
+local MODES = { Classic = true, Atomic = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -97,7 +97,7 @@ function Match.new(whitePlayer, blackPlayer, preset, categoryName, mode, ranked)
 	local self = setmetatable({}, Match)
 	self.white = whitePlayer
 	self.black = blackPlayer
-	self.rules = ChessRules.new()
+	self.rules = ChessRules.new(mode)
 	self.preset = preset
 	self.categoryName = categoryName
 	self.mode = mode
@@ -277,6 +277,11 @@ function Match:handleRequestMove(player, move)
 	if status == "checkmate" then
 		-- The side that just moved delivered mate.
 		self:endGame(status, detail, color)
+	elseif status == "king exploded" then
+		-- Atomic: the mover's capture exploded the enemy king. The
+		-- surviving king's color is the winner.
+		local winnerColor = self.rules:findKing("w") and "w" or "b"
+		self:endGame(status, detail, winnerColor)
 	elseif status == "stalemate"
 		or status == "insufficient material"
 		or status == "threefold repetition"

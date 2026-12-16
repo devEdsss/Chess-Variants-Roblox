@@ -277,6 +277,7 @@ local gui = make("ScreenGui", {
 	Name = "ChessUI",
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	DisplayOrder = 10,
 	Enabled = false, -- the main menu owns the screen until a match starts
 }, playerGui)

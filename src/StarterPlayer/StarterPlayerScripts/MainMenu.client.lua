@@ -53,7 +53,7 @@ local VARIANTS = {
 	{ Key = "Classic", Title = "Classic", Available = true },
 	{ Key = "Bughouse", Title = "Bughouse", Available = false },
 	{ Key = "Duck", Title = "Duck", Available = false },
-	{ Key = "Atomic", Title = "Atomic", Available = false },
+	{ Key = "Atomic", Title = "Atomic", Available = true },
 	{ Key = "Crazyhouse", Title = "Crazyhouse", Available = false },
 	{ Key = "FogOfWar", Title = "Fog of War", Available = false },
 	{ Key = "SecretQueen", Title = "Secret Queen", Available = false },
@@ -147,6 +147,7 @@ local gui = Instance.new("ScreenGui")
 gui.Name = "ChessMenu"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.DisplayOrder = 5
 gui.Parent = playerGui
 

@@ -87,6 +87,29 @@ local function applyMoveRaw(self, move)
 	if to.file == 1 and to.rank == 8 then self.castling.bQ = false end
 	if to.file == 8 and to.rank == 8 then self.castling.bK = false end
 
+	-- Atomic variant: every capture explodes. The capturing piece, the
+	-- captured piece, and all non-pawn pieces on the 8 surrounding squares
+	-- are removed.
+	if self.variant == "Atomic" and captured then
+		self.board[idx(to.file, to.rank)] = nil
+		for _, o in KING_OFFSETS do
+			local f, r = to.file + o[1], to.rank + o[2]
+			if onBoard(f, r) then
+				local p = self.board[idx(f, r)]
+				if p and p.type ~= "P" then
+					self.board[idx(f, r)] = nil
+					-- an exploded rook loses its castling right
+					if p.type == "R" then
+						if f == 1 and r == 1 then self.castling.wQ = false end
+						if f == 8 and r == 1 then self.castling.wK = false end
+							if f == 1 and r == 8 then self.castling.bQ = false end
+						if f == 8 and r == 8 then self.castling.bK = false end
+					end
+				end
+			end
+		end
+	end
+
 	-- New en passant target after a double pawn push
 	if piece.type == "P" and math.abs(to.rank - from.rank) == 2 then
 		self.enPassant = { file = from.file, rank = (from.rank + to.rank) / 2 }
@@ -109,8 +132,9 @@ local function applyMoveRaw(self, move)
 	return captured
 end
 
-function ChessRules.new()
+function ChessRules.new(variant)
 	local self = setmetatable({}, ChessRules)
+	self.variant = variant or "Classic"
 	self.board = {}
 	local backRank = { "R", "N", "B", "Q", "K", "B", "N", "R" }
 	for file = 1, 8 do
@@ -168,7 +192,7 @@ function ChessRules:findKing(color)
 	return nil, nil
 end
 
-function ChessRules:isSquareAttacked(file, rank, byColor)
+function ChessRules:isSquareAttacked(file, rank, byColor, includeKing)
 	-- Pawns: an attacking pawn sits one rank behind the target (toward its own side)
 	local pawnRank = rank + (byColor == "w" and -1 or 1)
 	for df = -1, 1, 2 do
@@ -184,11 +208,13 @@ function ChessRules:isSquareAttacked(file, rank, byColor)
 			return true
 		end
 	end
-	-- King
-	for _, o in KING_OFFSETS do
-		local p = self:getPiece(file + o[1], rank + o[2])
-		if p and p.color == byColor and p.type == "K" then
-			return true
+	-- King (kings never capture in Atomic, so their "attacks" don't count there)
+	if includeKing ~= false then
+		for _, o in KING_OFFSETS do
+			local p = self:getPiece(file + o[1], rank + o[2])
+			if p and p.color == byColor and p.type == "K" then
+				return true
+			end
 		end
 	end
 	-- Sliding pieces
@@ -214,11 +240,40 @@ function ChessRules:isSquareAttacked(file, rank, byColor)
 end
 
 function ChessRules:isInCheck(color)
+	if self.variant == "Atomic" then
+		return self:isAtomicCheck(color)
+	end
 	local kf, kr = self:findKing(color)
 	if not kf then
 		return false
 	end
 	return self:isSquareAttacked(kf, kr, enemyOf(color))
+end
+
+-- Atomic check: the king is threatened with explosion if an enemy piece
+-- could capture onto the king's square or any of the 8 adjacent squares
+-- (the explosion removes every non-pawn piece around the capture square).
+-- Kings can't capture, so enemy king attacks never count.
+function ChessRules:isAtomicCheck(color)
+	local kf, kr = self:findKing(color)
+	if not kf then
+		return false
+	end
+	local enemy = enemyOf(color)
+	for df = -1, 1 do
+		for dr = -1, 1 do
+			local f, r = kf + df, kr + dr
+			if onBoard(f, r) then
+				local p = self.board[idx(f, r)]
+				-- a capturable piece of ours on that square means the enemy
+			-- can explode there and take our king with it
+				if p and p.color == color and self:isSquareAttacked(f, r, enemy, false) then
+					return true
+				end
+			end
+		end
+	end
+	return false
 end
 
 -- Shallow clone for move simulation. Board slots are replaced (never mutated
@@ -232,6 +287,7 @@ function ChessRules:clone()
 	copy.turn = self.turn
 	copy.castling = table.clone(self.castling)
 	copy.enPassant = self.enPassant and { file = self.enPassant.file, rank = self.enPassant.rank } or nil
+	copy.variant = self.variant
 	copy.halfmoveClock = self.halfmoveClock
 	copy.fullmoveNumber = self.fullmoveNumber
 	copy.positionCounts = self.positionCounts
@@ -324,7 +380,13 @@ function ChessRules:generatePieceMoves(file, rank, piece, moves)
 			local f, r = file + o[1], rank + o[2]
 			if onBoard(f, r) then
 				local target = self:getPiece(f, r)
-				if not target or target.color == enemy then
+				if self.variant == "Atomic" then
+					-- Kings may never capture (the explosion would remove
+					-- the king itself)
+					if not target then
+						add(f, r)
+					end
+				elseif not target or target.color == enemy then
 					add(f, r)
 				end
 			end
@@ -378,6 +440,22 @@ function ChessRules:getLegalMoves(color)
 	color = color or self.turn
 	local pseudo = self:generatePseudoMoves(color)
 	local legal = {}
+	if self.variant == "Atomic" then
+		-- A move is legal only if the player's own king survives it (not
+		-- removed by the explosion). A capture that explodes the ENEMY king
+		-- is always legal -- it wins on the spot, even if the mover's own
+		-- king would otherwise be left in check (explosions beat check).
+		for _, move in pseudo do
+			local sim = self:clone()
+			applyMoveRaw(sim, move)
+			if sim:findKing(color) then
+				if not sim:findKing(enemyOf(color)) or not sim:isInCheck(color) then
+					legal[#legal + 1] = move
+				end
+			end
+		end
+		return legal
+	end
 	for _, move in pseudo do
 		local sim = self:clone()
 		applyMoveRaw(sim, move)
@@ -488,6 +566,35 @@ end
 -- "checkmate" | "stalemate" | "insufficient material" | "threefold repetition"
 -- | "50-move rule" | "check" | "ongoing"
 function ChessRules:getGameStatus()
+	if self.variant == "Atomic" then
+		-- A missing king means it was exploded by the previous move
+		if not self:findKing("b") then
+			return "king exploded", "white wins"
+		end
+		if not self:findKing("w") then
+			return "king exploded", "black wins"
+		end
+		local moves = self:getLegalMoves(self.turn)
+		if #moves == 0 then
+			if self:isInCheck(self.turn) then
+				return "checkmate", self.turn == "w" and "black wins" or "white wins"
+			end
+			return "stalemate", "draw"
+		end
+		if self:isInsufficientMaterial() then
+			return "insufficient material", "draw"
+		end
+		if self:isThreefoldRepetition() then
+			return "threefold repetition", "draw"
+		end
+		if self:isFiftyMoveDraw() then
+				return "50-move rule", "draw"
+		end
+		if self:isInCheck(self.turn) then
+			return "check"
+		end
+		return "ongoing"
+	end
 	local moves = self:getLegalMoves(self.turn)
 	if #moves == 0 then
 		if self:isInCheck(self.turn) then
