@@ -19,6 +19,9 @@ local BISHOP_DIRS = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
 local ROOK_DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 local PROMOTION_TYPES = { "Q", "R", "B", "N" }
 local DROP_TYPES = { "P", "N", "B", "R", "Q" }
+-- Dice Chess: die faces 1-6, and how many dice are rolled each turn
+local DIE_FACES = { "P", "N", "B", "R", "Q", "K" }
+local DICE_PER_TURN = 3
 
 local function idx(file, rank)
 	return (rank - 1) * 8 + file
@@ -219,6 +222,14 @@ function ChessRules.new(variant)
 	self.pockets = emptyPockets()
 	-- Secret Queen: who has chosen their pawn
 	self.secretPicked = { w = false, b = false }
+	-- Dice Chess: this turn's roll, which dice are spent, and the pawns
+	-- that may currently be taken en passant
+	self.dice, self.diceUsed, self.epTargets = {}, {}, {}
+	self.turnNumber = 1
+	self.legalCache = nil
+	if self.variant == "DiceChess" then
+		self:rollDice()
+	end
 	self:recordPosition()
 	return self
 end
@@ -243,6 +254,9 @@ function ChessRules:setPosition(pieces, turn, castling, enPassant, halfmoveClock
 	self.awaitingDuck = false
 	self.pockets = emptyPockets()
 	self.secretPicked = { w = true, b = true }
+	self.dice, self.diceUsed, self.epTargets = {}, {}, {}
+	self.turnNumber = 1
+	self.legalCache = nil
 	self:recordPosition()
 end
 
@@ -322,7 +336,7 @@ function ChessRules:isSquareAttacked(file, rank, byColor, includeKing)
 end
 
 function ChessRules:isInCheck(color)
-	if self.variant == "Duck" or self.variant == "FogOfWar" then
+	if self.variant == "Duck" or self.variant == "FogOfWar" or self.variant == "DiceChess" then
 		return false -- no check in these variants
 	end
 	if self.variant == "Atomic" then
@@ -380,6 +394,11 @@ function ChessRules:clone()
 	copy.duck = self.duck
 	copy.awaitingDuck = self.awaitingDuck
 	copy.secretPicked = self.secretPicked
+	-- Dice tables are replaced or copied, never shared with a simulation
+	copy.dice = self.dice
+	copy.diceUsed = table.clone(self.diceUsed)
+	copy.epTargets = table.clone(self.epTargets)
+	copy.turnNumber = self.turnNumber
 	copy.pockets = { w = table.clone(self.pockets.w), b = table.clone(self.pockets.b) }
 	return copy
 end
@@ -391,7 +410,7 @@ function ChessRules:generateCastlingMoves(file, rank, color, moves)
 	end
 	local enemy = enemyOf(color)
 	-- Duck chess allows castling out of, through and into attacks
-	local ignoreAttacks = self.variant == "Duck" or self.variant == "FogOfWar"
+	local ignoreAttacks = self.variant == "Duck" or self.variant == "FogOfWar" or self.variant == "DiceChess"
 	local function safe(f)
 		return ignoreAttacks or not self:isSquareAttacked(f, homeRank, enemy)
 	end
@@ -539,10 +558,284 @@ function ChessRules:generatePseudoMoves(color)
 	return moves
 end
 
+-- Dice Chess ----------------------------------------------------------
+--
+-- A turn is up to three moves, one per die. A move records the die it
+-- spends in move.die; castling spends a King die AND a Rook die.
+-- There is no check: a game is won by capturing the king.
+
+local function findUnusedDie(self, kind)
+	for i = 1, #self.dice do
+		if self.dice[i] == kind and not self.diceUsed[i] then
+			return i
+		end
+	end
+	return nil
+end
+
+local function unusedDiceCount(self)
+	local n = 0
+	for i = 1, #self.dice do
+		if not self.diceUsed[i] then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- Every move the unused dice allow, ignoring the "use as many dice as
+-- possible" rule
+local function diceCandidates(self)
+	local color = self.turn
+	local has = {}
+	for _, kind in DIE_FACES do
+		has[kind] = findUnusedDie(self, kind) ~= nil
+	end
+	local promoRank = color == "w" and 8 or 1
+	local prePromoRank = color == "w" and 7 or 2
+	local dir = color == "w" and 1 or -1
+	local moves = {}
+
+	-- En passant is handled below, from epTargets
+	local savedEP = self.enPassant
+	self.enPassant = nil
+	for rank = 1, 8 do
+		for file = 1, 8 do
+			local piece = self.board[idx(file, rank)]
+			if piece and piece.color == color then
+				local kind = piece.type
+				-- A pawn about to promote can also be moved by the die of the
+				-- piece it becomes
+				local promoting = kind == "P" and rank == prePromoRank
+				if has[kind] or (promoting and (has.N or has.B or has.R or has.Q)) then
+					local found = {}
+					self:generatePieceMoves(file, rank, piece, found)
+					for _, m in found do
+						if m.castling then
+							if has.K and has.R then
+								m.die = "K"
+								moves[#moves + 1] = m
+							end
+						else
+							if has[kind] then
+								m.die = kind
+								moves[#moves + 1] = m
+							end
+							if promoting and m.to.rank == promoRank and has[m.promotion] then
+								moves[#moves + 1] = { from = m.from, to = m.to, promotion = m.promotion, die = m.promotion }
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	self.enPassant = savedEP
+
+	if has.P then
+		for _, t in self.epTargets do
+			-- The double-pushed pawn must still be there, with the square it
+			-- skipped still empty
+			local victimRank = t.rank - dir
+			local victim = self.board[idx(t.file, victimRank)]
+			if t.color ~= color and victim and victim.color == t.color and victim.type == "P"
+				and not self.board[idx(t.file, t.rank)] then
+				for df = -1, 1, 2 do
+					local file = t.file + df
+					local pawn = onBoard(file, victimRank) and self.board[idx(file, victimRank)]
+					if pawn and pawn.color == color and pawn.type == "P" then
+						moves[#moves + 1] = {
+							from = { file = file, rank = victimRank },
+							to = { file = t.file, rank = t.rank },
+							enPassant = true,
+							die = "P",
+						}
+					end
+				end
+			end
+		end
+	end
+	return moves
+end
+
+-- Applies one die's worth of a turn. The turn does NOT pass here.
+local function applyDiceMove(self, move)
+	local mover = self.turn
+	local fullmove = self.fullmoveNumber
+	self.enPassant = move.enPassant and { file = move.to.file, rank = move.to.rank } or nil
+	local captured = applyMoveRaw(self, move)
+	if self.enPassant then -- this was a double pawn push
+		self.epTargets[#self.epTargets + 1] = { file = self.enPassant.file, rank = self.enPassant.rank, color = mover }
+		self.enPassant = nil
+	end
+	self.turn = mover
+	self.fullmoveNumber = fullmove
+	self.diceUsed[findUnusedDie(self, move.die)] = true
+	if move.castling then
+		self.diceUsed[findUnusedDie(self, "R")] = true
+	end
+	return captured
+end
+
+local function diceSpentBy(move)
+	return move.castling and 2 or 1
+end
+
+-- Upper bound on the dice that can still be spent: a die whose piece type
+-- is gone is dead, unless a pawn is close enough to promoting to bring it
+-- back. Lets the search stop early instead of trying every sequence.
+local function usableDiceCount(self)
+	local color = self.turn
+	local owned = {}
+	for i = 1, 64 do
+		local p = self.board[i]
+		if p and p.color == color then
+			local rank = math.floor((i - 1) / 8) + 1
+			if p.type == "P" and (color == "w" and rank >= 6 or color == "b" and rank <= 3) then
+				return unusedDiceCount(self)
+			end
+			owned[p.type] = true
+		end
+	end
+	local n = 0
+	for i = 1, #self.dice do
+		if not self.diceUsed[i] and owned[self.dice[i]] then
+			n += 1
+		end
+	end
+	return n
+end
+
+local bestDiceUse
+
+-- The most dice that can be spent by a sequence starting with this move.
+-- Capturing the king ends the game, so it always counts as a full turn.
+local function diceValue(self, move, available)
+	local target = self.board[idx(move.to.file, move.to.rank)]
+	if target and target.type == "K" then
+		return available
+	end
+	local spent = diceSpentBy(move)
+	if spent >= available then
+		return spent
+	end
+	local sim = self:clone()
+	applyDiceMove(sim, move)
+	return spent + bestDiceUse(sim)
+end
+
+bestDiceUse = function(self)
+	local available = unusedDiceCount(self)
+	local moves = diceCandidates(self)
+	if available == 1 then
+		return #moves > 0 and 1 or 0
+	end
+	local cap = usableDiceCount(self)
+	local best = 0
+	for _, move in moves do
+		best = math.max(best, diceValue(self, move, available))
+		if best >= cap then
+			break
+		end
+	end
+	return best
+end
+
+-- Candidates that keep the player on course to use the most dice
+local function diceLegalMoves(self)
+	if self.legalCache then
+		return self.legalCache
+	end
+	local legal = {}
+	if self:findKing("w") and self:findKing("b") then
+		local available = unusedDiceCount(self)
+		local values, best = {}, 0
+		local moves = diceCandidates(self)
+		for i, move in moves do
+			values[i] = diceValue(self, move, available)
+			best = math.max(best, values[i])
+		end
+		for i, move in moves do
+			local target = self.board[idx(move.to.file, move.to.rank)]
+			if values[i] == best or (target and target.type == "K") then
+				legal[#legal + 1] = move
+			end
+		end
+	end
+	self.legalCache = legal
+	return legal
+end
+
+-- Sets the roll for the current turn (rollDice and tests use this)
+function ChessRules:setDice(faces)
+	self.dice = table.clone(faces)
+	self.diceUsed = {}
+	for i = 1, #faces do
+		self.diceUsed[i] = false
+	end
+	self.legalCache = nil
+end
+
+function ChessRules:rollDice()
+	local faces = {}
+	for i = 1, DICE_PER_TURN do
+		faces[i] = DIE_FACES[math.random(#DIE_FACES)]
+	end
+	self:setDice(faces)
+end
+
+-- Ends the current turn and rolls for the next player. En passant chances
+-- the outgoing player did not take are lost.
+function ChessRules:passTurn()
+	local mover = self.turn
+	local kept = {}
+	for _, t in self.epTargets do
+		if t.color == mover then
+			kept[#kept + 1] = t
+		end
+	end
+	self.epTargets = kept
+	if mover == "b" then
+		self.fullmoveNumber += 1
+	end
+	self.turn = enemyOf(mover)
+	self.turnNumber += 1
+	self:rollDice()
+end
+
+-- True when the side to move cannot use any of its dice
+function ChessRules:isTurnForfeited()
+	return self.variant == "DiceChess"
+		and self:findKing("w") ~= nil and self:findKing("b") ~= nil
+		and #diceLegalMoves(self) == 0
+end
+
+local function makeDiceMove(self, move)
+	for _, m in diceLegalMoves(self) do
+		if sameSquare(m.from, move.from) and sameSquare(m.to, move.to)
+			and (m.promotion or "Q") == (move.promotion or "Q")
+			and (move.die == nil or move.die == m.die) then
+			applyDiceMove(self, m)
+			self.legalCache = nil
+			self.moveHistory[#self.moveHistory + 1] = m
+			-- The turn passes once nothing more can be played
+			if self:findKing("w") and self:findKing("b") and #diceLegalMoves(self) == 0 then
+				self:passTurn()
+			end
+			return true
+		end
+	end
+	return false, "illegal move"
+end
+
 -- All fully legal moves for a color (defaults to side to move).
 -- A move is legal only if it does not leave that color's own king in check.
 function ChessRules:getLegalMoves(color)
 	color = color or self.turn
+	if self.variant == "DiceChess" then
+		-- only the side to move has dice
+		return color == self.turn and diceLegalMoves(self) or {}
+	end
 	if self.variant == "Duck" then
 		-- No check, so every pseudo-legal move is legal. None are available
 		-- while the duck is waiting to be placed or once a king is gone.
@@ -604,6 +897,9 @@ end
 -- Public move entry point. Validates, applies, and records the position.
 -- Returns true on success; false, reason on rejection.
 function ChessRules:makeMove(move)
+	if self.variant == "DiceChess" then
+		return makeDiceMove(self, move)
+	end
 	if not self:isLegalMove(move) then
 		return false, "illegal move"
 	end
@@ -841,6 +1137,16 @@ end
 -- "checkmate" | "stalemate" | "insufficient material" | "threefold repetition"
 -- | "50-move rule" | "check" | "ongoing"
 function ChessRules:getGameStatus()
+	if self.variant == "DiceChess" then
+		-- No check, stalemate or automatic draws: only a king capture ends it
+		if not self:findKing("b") then
+			return "king captured", "white wins"
+		end
+		if not self:findKing("w") then
+			return "king captured", "black wins"
+		end
+		return "ongoing"
+	end
 	if self.variant == "SecretQueen" then
 		if not self:findKing("b") then
 			return "king captured", "white wins"

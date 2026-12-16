@@ -498,6 +498,147 @@ s:setPosition({
 s:makeMove(mv(3, 7, 3, 8))
 check("sq: reaching the last rank makes a queen", s:getPiece(3, 8).type == "Q" and not s:getPiece(3, 8).secret)
 
+do
+	-- Dice Chess
+	local d = ChessRules.new("DiceChess")
+	local function pc(color, kind, file, rank)
+		return { color = color, type = kind, file = file, rank = rank }
+	end
+	local function dmv(ff, fr, tf, tr, promo, die)
+		return { from = { file = ff, rank = fr }, to = { file = tf, rank = tr }, promotion = promo, die = die }
+	end
+	local function has(ff, fr, tf, tr, die)
+		for _, m in d:getLegalMoves() do
+			if m.from.file == ff and m.from.rank == fr and m.to.file == tf and m.to.rank == tr
+				and (die == nil or m.die == die) then
+				return true
+			end
+		end
+		return false
+	end
+	local function setup(dice, extra, castling, turn)
+		local pieces = { pc("w", "K", 5, 1), pc("b", "K", 5, 8) }
+		for _, p in extra or {} do
+			table.insert(pieces, p)
+		end
+		d:setPosition(pieces, turn or "w", castling)
+		d:setDice(dice)
+	end
+
+	check("dice: a new game rolls three dice", #d.dice == 3)
+
+	d = ChessRules.new("DiceChess")
+	d:setDice({ "R", "Q", "K" })
+	check("dice: a roll with nothing movable is forfeited", d:isTurnForfeited() and #d:getLegalMoves() == 0)
+	d:passTurn()
+	check("dice: passing gives black a fresh roll", d.turn == "b" and #d.dice == 3 and d.turnNumber == 2)
+
+	d = ChessRules.new("DiceChess")
+	d:setDice({ "P", "N", "N" })
+	check("dice: only rolled piece types move", has(5, 2, 5, 4) and has(7, 1, 6, 3) and not has(4, 1, 4, 2))
+	check("dice: a move spends its die and keeps the turn", d:makeMove(dmv(5, 2, 5, 4)) and d.turn == "w" and d.diceUsed[1])
+	check("dice: a spent die cannot be reused", not d:makeMove(dmv(4, 2, 4, 4)))
+	d:makeMove(dmv(7, 1, 6, 3))
+	d:makeMove(dmv(6, 3, 7, 5))
+	check("dice: turn passes after the third die", d.turn == "b" and d.turnNumber == 2)
+
+	-- Must use the most dice: only the pawn move opens the bishop
+	d = ChessRules.new("DiceChess")
+	d:setDice({ "P", "B", "R" })
+	check("dice: a move that would strand a die is refused", not has(3, 2, 3, 3) and has(1, 2, 1, 3) and has(5, 2, 5, 4))
+
+	setup({ "Q", "N", "N" }, { pc("w", "Q", 5, 4) })
+	check("dice: the king can be captured", has(5, 4, 5, 8))
+	d:makeMove(dmv(5, 4, 5, 8))
+	local st, detail = d:getGameStatus()
+	check("dice: capturing the king wins at once", st == "king captured" and detail == "white wins" and #d:getLegalMoves() == 0)
+
+	setup({ "N", "N", "N" }, { pc("w", "N", 4, 6), pc("w", "P", 1, 2) })
+	check("dice: no check, the king may stay attacked", not d:isInCheck("b"))
+
+	-- Castling needs both a King die and a Rook die
+	local rights = { wK = true, wQ = false, bK = false, bQ = false }
+	setup({ "K", "N", "N" }, { pc("w", "R", 8, 1) }, rights)
+	check("dice: no castling with a King die alone", not has(5, 1, 7, 1))
+	setup({ "K", "R", "N" }, { pc("w", "R", 8, 1) }, rights)
+	check("dice: castling with King and Rook dice", has(5, 1, 7, 1))
+	d:makeMove(dmv(5, 1, 7, 1))
+	check("dice: castling spends both and moves the rook", d:getPiece(6, 1).type == "R" and d.turn == "b")
+
+	-- Promotion
+	setup({ "Q", "K", "K" }, { pc("w", "P", 1, 7) })
+	check("dice: a Queen die promotes to a queen", has(1, 7, 1, 8, "Q") and #d:getLegalMoves() >= 1)
+	check("dice: a Queen die cannot make a rook", not d:makeMove(dmv(1, 7, 1, 8, "R")))
+	d:makeMove(dmv(1, 7, 1, 8, "Q"))
+	check("dice: promoted by its own die", d:getPiece(1, 8).type == "Q" and d.diceUsed[1])
+	setup({ "P", "K", "K" }, { pc("w", "P", 1, 7) })
+	local n = 0
+	for _, m in d:getLegalMoves() do
+		if m.promotion then
+			n += 1
+		end
+	end
+	check("dice: a Pawn die promotes to any piece", n == 4)
+	setup({ "K", "K", "K" }, { pc("w", "P", 1, 7) })
+	check("dice: a King die does not promote", not has(1, 7, 1, 8))
+
+	-- En passant
+	local function epSetup(blackDice)
+		setup({ "P", "N", "N" }, { pc("w", "P", 4, 2), pc("b", "P", 5, 4), pc("b", "N", 1, 8) }, nil, "w")
+		d:makeMove(dmv(4, 2, 4, 4))
+		if d.turn == "w" then d:passTurn() end
+		d:setDice(blackDice)
+	end
+	epSetup({ "N", "P", "N" })
+	check("dice: en passant with a Pawn die on the next turn", has(5, 4, 4, 3, "P"))
+	d:makeMove(dmv(1, 8, 2, 6))
+	check("dice: en passant survives another die in the same turn", has(5, 4, 4, 3))
+	d:makeMove(dmv(5, 4, 4, 3))
+	check("dice: en passant removes the pawn", d:getPiece(4, 4) == nil and d:getPiece(4, 3).color == "b")
+	epSetup({ "N", "N", "N" })
+	check("dice: no en passant without a Pawn die", not has(5, 4, 4, 3))
+	d:passTurn()
+	d:passTurn()
+	d:setDice({ "P", "P", "P" })
+	check("dice: the en passant chance expires", not has(5, 4, 4, 3))
+
+	-- Random games: every turn must terminate and never leave a stuck state
+	local stuck, finished = 0, 0
+	for game = 1, 40 do
+		math.randomseed(game)
+		d = ChessRules.new("DiceChess")
+		for step = 1, 600 do
+			if d:getGameStatus() ~= "ongoing" then
+				finished += 1
+				break
+			end
+			if d:isTurnForfeited() then
+				d:passTurn()
+			else
+				local moves = d:getLegalMoves()
+				if not d:makeMove(moves[math.random(#moves)]) then
+					stuck += 1
+					break
+				end
+			end
+		end
+	end
+	print("random games finished: " .. finished .. " of 40")
+	check("dice: random games never get stuck", stuck == 0)
+
+	local t0 = os.clock()
+	d:setPosition({ pc("w", "K", 1, 1), pc("b", "K", 8, 8), pc("w", "Q", 4, 4), pc("w", "Q", 5, 4), pc("w", "Q", 3, 3), pc("w", "R", 2, 1), pc("w", "B", 3, 1), pc("w", "N", 4, 2) })
+	d:setDice({ "Q", "R", "B" })
+	d:getLegalMoves()
+	print("busy position move generation (s): " .. (os.clock() - t0))
+	t0 = os.clock()
+	-- the Bishop die can never be used, so no branch reaches three
+	d:setPosition({ pc("w", "K", 1, 1), pc("b", "K", 8, 8), pc("w", "Q", 4, 4), pc("w", "Q", 5, 4), pc("w", "Q", 3, 3) })
+	d:setDice({ "Q", "Q", "B" })
+	check("dice: an unusable die is ignored", #d:getLegalMoves() > 0)
+	print("dead-die move generation (s): " .. (os.clock() - t0))
+end
+
 print(string.format("ChessRules tests complete: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	warn("CHESS RULES TESTS FAILED")

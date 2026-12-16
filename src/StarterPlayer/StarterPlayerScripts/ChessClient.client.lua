@@ -531,6 +531,29 @@ for _, key in { "top", "bottom" } do
 	pocketUI[key] = row
 end
 
+-- Dice Chess: the roll sits above or below the board, on the side of
+-- whoever rolled it
+local diceUI = {
+	faces = { P = 1, N = 2, B = 3, R = 4, Q = 5, K = 6 },
+	names = { P = "Pawn", N = "Knight", B = "Bishop", R = "Rook", Q = "Queen", K = "King" },
+}
+for _, key in { "top", "bottom" } do
+	local row = make("Frame", {
+		Name = "Dice_" .. key,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 2,
+	}, root)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 6),
+	}, row)
+	diceUI[key] = row
+end
+
 -- Result banner shown over the board when a game has ended
 local banner = make("Frame", {
 	Name = "ResultBanner",
@@ -1157,7 +1180,8 @@ layout = function()
 	end
 
 	local boardSize, boardCx, boardCy
-	local pocketSpace = if state and state.pockets then POCKET_H + 4 else 0
+	-- Crazyhouse reserves and the Dice Chess roll both need a row
+	local pocketSpace = if state and (state.pockets or state.dice) then POCKET_H + 4 else 0
 
 	if layoutMode == "full" then
 		local top = TOP_H
@@ -1306,6 +1330,10 @@ layout = function()
 	local x = boardCx - boardSize / 2
 	pocketUI.top.Position = UDim2.fromOffset(x, boardCy - boardSize / 2 - 4 - POCKET_H)
 	pocketUI.bottom.Position = UDim2.fromOffset(x, boardCy + boardSize / 2 + 4)
+	for _, key in { "top", "bottom" } do
+		diceUI[key].Size = pocketUI[key].Size
+		diceUI[key].Position = pocketUI[key].Position
+	end
 	banner.Position = UDim2.fromOffset(boardCx, boardCy)
 	banner.Size = UDim2.fromOffset(math.clamp(boardSize * 0.8, 220, 420), 56)
 
@@ -1427,6 +1455,9 @@ local function updateHistory(prev, new, newMatch)
 		visible = new.visible,
 		ply = new.ply,
 		secrets = new.secretSquares,
+		-- Dice Chess: whose turn this move belonged to
+		mover = new.dice and prev and prev.turn,
+		turnNumber = new.dice and prev and prev.turnNumber,
 	}
 	return true
 end
@@ -1467,6 +1498,38 @@ local function viewPosition(index)
 	refreshMoveButtons()
 end
 
+-- Dice Chess: one row per turn, holding up to three moves
+local function buildDiceRows()
+	local row, column, lastTurn, rows = nil, 0, nil, 0
+	for ply = 1, #history - 1 do
+		local entry = history[ply + 1]
+		if not row or entry.turnNumber ~= lastTurn then
+			lastTurn, column, rows = entry.turnNumber, 0, rows + 1
+			row = make("Frame", {
+				Name = "Row" .. rows,
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Size = UDim2.new(1, 0, 0, 30),
+				LayoutOrder = rows,
+			}, moveScroll)
+			local side = textLabel(row, "Num", if entry.mover == "b" then "B" else "W", 13,
+				Enum.Font.GothamMedium, palette.Accent)
+			side.Position = UDim2.fromOffset(12, 0)
+			side.Size = UDim2.fromOffset(18, 30)
+		end
+		local btn = textButton(row, "Ply" .. ply, entry.san, 13, Enum.Font.GothamMedium, raised, palette.Text)
+		btn.AutoButtonColor = false
+		btn.Size = UDim2.new(1 / 3, -14, 0, 26)
+		btn.Position = UDim2.new(column / 3, 30 - column * 10, 0.5, -13)
+		round(btn, 8)
+		btn.Activated:Connect(function()
+			viewPosition(ply + 1)
+		end)
+		plyButtons[ply] = btn
+		column += 1
+	end
+end
+
 rebuildMoveList = function()
 	for _, child in moveScroll:GetChildren() do
 		if child:IsA("Frame") then
@@ -1476,7 +1539,11 @@ rebuildMoveList = function()
 	plyButtons = {}
 	local plies = #history - 1
 	emptyMoves.Visible = plies <= 0
-	for row = 1, math.ceil(plies / 2) do
+	local isDice = state ~= nil and state.dice ~= nil
+	if isDice then
+		buildDiceRows()
+	end
+	for row = 1, if isDice then 0 else math.ceil(plies / 2) do
 		local rowFrame = make("Frame", {
 			Name = "Row" .. row,
 			BackgroundTransparency = 1,
@@ -1604,6 +1671,60 @@ pocketUI.render = function()
 	end
 end
 
+diceUI.render = function()
+	diceUI.top.Visible = false
+	diceUI.bottom.Visible = false
+	for _, key in { "top", "bottom" } do
+		for _, child in diceUI[key]:GetChildren() do
+			if child:IsA("Frame") or child:IsA("TextLabel") then
+				child:Destroy()
+			end
+		end
+	end
+	-- the roll belongs to the live position, so hide it while browsing
+	if not state or not state.dice or viewIndex or state.phase ~= "playing" then
+		return
+	end
+	local row = diceUI[if state.turn == perspective then "bottom" else "top"]
+	row.Visible = true
+	local title = textLabel(row, "Title",
+		if state.turn == state.yourColor then "Your roll" else "Opponent\u{2019}s roll",
+		14, Enum.Font.GothamBold, palette.Text, Enum.TextXAlignment.Right)
+	title.Size = UDim2.fromOffset(120, POCKET_H)
+	title.LayoutOrder = 0
+	for order, die in state.dice do
+		local face = make("Frame", {
+			Name = "Die" .. order,
+			LayoutOrder = order,
+			Size = UDim2.fromOffset(POCKET_H, POCKET_H),
+			BackgroundColor3 = palette.Panel,
+			BackgroundTransparency = if die.used then 0.6 else 0,
+			BorderSizePixel = 0,
+			ZIndex = 3,
+		}, row)
+		round(face, 8)
+		stroke(face, palette.Accent, 1.5, if die.used then 0.85 else 0.2)
+		local icon = createPieceLabel(state.turn, die.type)
+		icon.Size = UDim2.fromScale(0.82, 0.82)
+		icon.Position = UDim2.fromScale(0.04, 0.04)
+		icon.ZIndex = 4
+		if die.used then
+			if icon:IsA("ImageLabel") then
+				icon.ImageTransparency = 0.7
+			else
+				icon.TextTransparency = 0.7
+			end
+		end
+		icon.Parent = face
+		local number = textLabel(face, "Number", tostring(diceUI.faces[die.type]), 11,
+			Enum.Font.GothamBold, palette.Accent, Enum.TextXAlignment.Right)
+		number.Size = UDim2.new(1, -3, 0, 12)
+		number.Position = UDim2.new(0, 0, 1, -13)
+		number.ZIndex = 5
+		number.TextTransparency = if die.used then 0.6 else 0
+	end
+end
+
 renderPieces = function(animate)
 	for _, label in pieceLabels do
 		label:Destroy()
@@ -1653,6 +1774,7 @@ renderPieces = function(animate)
 		pieceLabels.duck = label -- cleared with the pieces on the next render
 	end
 	pocketUI.render()
+	diceUI.render()
 	-- Crown badge on a secret queen (yours; both once the game is over)
 	local shown = viewEntry()
 	local secrets = if shown then shown.secrets elseif state then state.secretSquares else nil
@@ -1779,6 +1901,8 @@ local function updateStatus()
 	local text
 	if state.picking and state.phase == "playing" then
 		text = if state.needsPick then "Pick your secret queen pawn" else "Waiting for opponent\u{2019}s pick"
+	elseif state.skipped then
+		text = turnName .. " has no legal move \u{2014} turn skipped"
 	elseif state.awaitingDuck then
 		text = turnName .. ": place the duck"
 	elseif state.status == "ongoing" then
@@ -1934,7 +2058,11 @@ local function showPromotionPicker()
 		btn:Destroy()
 	end
 	promoButtons = {}
-	for order, ptype in PROMOTION_TYPES do
+	-- One button per legal way to promote. In Dice Chess the same piece can
+	-- appear twice: once for the Pawn die and once for its own die.
+	local choices = pendingPromotion.choices
+	for order, choice in choices do
+		local ptype = choice.promotion
 		local btn = make("TextButton", {
 			Name = "Promote" .. ptype,
 			BackgroundColor3 = palette.Background,
@@ -1942,9 +2070,10 @@ local function showPromotionPicker()
 			BorderSizePixel = 0,
 			Text = "",
 			LayoutOrder = order,
-			Size = UDim2.fromOffset(72, 96),
+			Size = if #choices > 4 then UDim2.new(1 / #choices, -10, 0, 96) else UDim2.fromOffset(72, 96),
 		}, nil)
 		round(btn, 10)
+		make("UISizeConstraint", { MaxSize = Vector2.new(72, 96) }, btn)
 
 		local content = createPieceLabel(color, ptype)
 		content.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1957,13 +2086,18 @@ local function showPromotionPicker()
 		nameLabel.AnchorPoint = Vector2.new(0.5, 1)
 		nameLabel.Position = UDim2.fromScale(0.5, 0.94)
 		nameLabel.Size = UDim2.fromScale(0.9, 0.2)
+		if choice.die then
+			nameLabel.Text = PROMOTION_NAMES[ptype] .. "\n" .. diceUI.names[choice.die] .. " die"
+			nameLabel.Size = UDim2.fromScale(0.94, 0.3)
+			nameLabel.TextScaled = true
+		end
 
 		btn.Activated:Connect(function()
 			promoOverlay.Visible = false
 			local pending = pendingPromotion
 			pendingPromotion = nil
 			if pending then
-				sendMove({ from = pending.from, to = pending.to, promotion = ptype })
+				sendMove({ from = pending.from, to = pending.to, promotion = ptype, die = choice.die })
 			end
 		end)
 		btn.Parent = promoButtonsHolder
@@ -1984,7 +2118,12 @@ local function attemptMove(fromFile, fromRank, toFile, toRank)
 	end
 	if candidates[1].promotion then
 		-- A pawn reaching the last rank: ask which piece to promote to
+		if #candidates == 1 then
+			sendMove(candidates[1]) -- Dice Chess: only one die fits
+			return true
+		end
 		pendingPromotion = {
+			choices = candidates,
 			from = { file = fromFile, rank = fromRank },
 			to = { file = toFile, rank = toRank },
 		}
@@ -2388,11 +2527,17 @@ local function applyState(newState)
 	-- Don't replay the piece slide when only the duck moved
 	local duckPlaced = prev ~= nil and prev.awaitingDuck and not newState.awaitingDuck
 		and newState.phase == "playing"
-	renderPieces(prev ~= nil and not newMatch and not duckPlaced)
+	-- Dice Chess: a skipped turn must not replay the previous move
+	local passed = newState.dice ~= nil and prev ~= nil and prev.ply == newState.ply
+	renderPieces(prev ~= nil and not newMatch and not duckPlaced and not passed)
 	renderHighlights()
 	updateStatus()
 	updateMatchControls()
 	updateCards()
+	if newState.skipped then
+		showToast((if newState.turn == newState.yourColor then "You have" else "Your opponent has")
+			.. " no legal move \u{2014} turn skipped")
+	end
 	if listChanged then
 		rebuildMoveList()
 	else

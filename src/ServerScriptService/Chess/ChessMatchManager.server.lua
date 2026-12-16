@@ -46,12 +46,13 @@ local buyItemEvent = remotes:WaitForChild("BuyItem")
 local promptPurchaseEvent = remotes:WaitForChild("PromptPurchase")
 
 local PICK_SECONDS = 30 -- Secret Queen: then a pawn is chosen at random
+local SKIP_SECONDS = 2.5 -- Dice Chess: how long an unplayable roll stays on screen
 local PROMOTION_TYPES = { Q = true, R = true, B = true, N = true }
 local DROP_TYPES = { P = true, N = true, B = true, R = true, Q = true }
 
 -- Modes the server will currently start. The menu may advertise more
 -- modes as locked / coming soon.
-local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true, SecretQueen = true }
+local MODES = { Classic = true, Atomic = true, Duck = true, Crazyhouse = true, FogOfWar = true, SecretQueen = true, DiceChess = true }
 
 -- matchByPlayer[player] = the match the player is currently in (if any)
 local matchByPlayer = {}
@@ -240,7 +241,19 @@ function Match:buildState(forPlayer)
 			secretSquares = self.rules:getSecretSquares(nil) -- reveal both
 		end
 	end
+	-- Dice Chess: the current roll is public to both players
+	local dice, skipped = nil, false
+	if self.mode == "DiceChess" then
+		dice = {}
+		for i, kind in self.rules.dice do
+			dice[i] = { type = kind, used = self.rules.diceUsed[i] }
+		end
+		skipped = self.phase == "playing" and self.rules:isTurnForfeited()
+	end
 	return {
+		dice = dice,
+		skipped = skipped,
+		turnNumber = self.rules.turnNumber,
 		secretSquares = secretSquares,
 		needsPick = needsPick,
 		picking = picking,
@@ -307,6 +320,29 @@ function Match:handlePick(color, square)
 	self:broadcastState()
 end
 
+-- Dice Chess: if the side to move can't use any die, pause their clock,
+-- let both players see the roll, then pass the turn.
+function Match:scheduleSkip()
+	if self.mode ~= "DiceChess" or self.phase ~= "playing" or not self.rules:isTurnForfeited() then
+		return
+	end
+	self:settleClock()
+	self.clockRunning = false
+	self:broadcastState()
+	local turnNumber = self.rules.turnNumber
+	task.delay(SKIP_SECONDS, function()
+		if self.phase ~= "playing" or self.rules.turnNumber ~= turnNumber then
+			return
+		end
+		self.rules:passTurn()
+		self.activeColor = self.rules.turn
+		self.clockRunning = true
+		self.lastTick = os.clock()
+		self:broadcastState()
+		self:scheduleSkip() -- the next roll may be unplayable too
+	end)
+end
+
 function Match:handleRequestMove(player, move)
 	if self.phase ~= "playing" then
 		return
@@ -343,8 +379,18 @@ function Match:handleRequestMove(player, move)
 		if move.promotion ~= nil and not PROMOTION_TYPES[move.promotion] then
 			return
 		end
+		-- Dice Chess: which die to spend (only ambiguous for promotions)
+		if move.die ~= nil and type(move.die) ~= "string" then
+			return
+		end
 		if not self.rules:makeMove(move) then
 			return -- illegal move; state stays as-is
+		end
+		-- Dice Chess: same player, same clock, while dice remain
+		if self.mode == "DiceChess" and self.rules.turn == color
+			and self.rules:findKing("w") and self.rules:findKing("b") then
+			self:broadcastState()
+			return
 		end
 		if self.rules.awaitingDuck then
 			-- Same player, same clock, until the duck is placed
@@ -381,6 +427,7 @@ function Match:handleRequestMove(player, move)
 	else
 		self.status = status -- "ongoing" or "check"
 		self:broadcastState()
+		self:scheduleSkip()
 	end
 end
 
@@ -486,6 +533,7 @@ startMatch = function(whitePlayer, blackPlayer, preset, categoryName, mode, rank
 	PlayerData.setActiveCategory(whitePlayer, categoryName)
 	PlayerData.setActiveCategory(blackPlayer, categoryName)
 	match:broadcastState()
+	match:scheduleSkip() -- White's opening roll may be unplayable
 	if mode == "SecretQueen" then
 		task.delay(PICK_SECONDS, function()
 			for _, color in { "w", "b" } do

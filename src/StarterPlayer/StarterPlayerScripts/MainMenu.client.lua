@@ -57,7 +57,7 @@ local VARIANTS = {
 	{ Key = "Crazyhouse", Title = "Crazyhouse", Available = true },
 	{ Key = "FogOfWar", Title = "Fog of War", Available = true },
 	{ Key = "SecretQueen", Title = "Secret Queen", Available = true },
-	{ Key = "DiceChess", Title = "Dice Chess", Available = false },
+	{ Key = "DiceChess", Title = "Dice Chess", Available = true },
 }
 
 local NAV_TABS = {
